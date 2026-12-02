@@ -72,7 +72,9 @@ import io.github.joroizin.callrecorder.app
 import io.github.joroizin.callrecorder.data.CallKind
 import io.github.joroizin.callrecorder.data.Direction
 import io.github.joroizin.callrecorder.data.Recording
+import io.github.joroizin.callrecorder.data.Source
 import io.github.joroizin.callrecorder.service.ActiveRecording
+import io.github.joroizin.callrecorder.service.Notifications
 import io.github.joroizin.callrecorder.service.RecorderAccessibilityService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -279,7 +281,10 @@ private fun ActiveBanner(recording: ActiveRecording, modifier: Modifier = Modifi
                     if (recording.kind == CallKind.VOIP) "Recording internet call" else "Recording call",
                     style = MaterialTheme.typography.titleMedium,
                 )
-                Text(formatDuration(elapsed), style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    formatDuration(elapsed) + "  ·  " + Notifications.qualityLabel(recording.highQuality),
+                    style = MaterialTheme.typography.bodyMedium,
+                )
             }
             FilledTonalButton(onClick = { RecorderAccessibilityService.instance?.stopByUser() }) { Text("Stop") }
         }
@@ -345,8 +350,10 @@ private fun RecordingRow(
             supportingContent = {
                 val time = DateFormat.getTimeFormat(context).format(Date(recording.startedAt))
                 val number = recording.number?.takeIf { recording.name != null }
+                // Marks recordings taken from the call audio itself rather than the microphone.
+                val direct = "High quality".takeIf { recording.source == Source.DIRECT }
                 Text(
-                    listOfNotNull(time, formatDuration(recording.durationMs), number).joinToString("  ·  "),
+                    listOfNotNull(time, formatDuration(recording.durationMs), direct, number).joinToString("  ·  "),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )

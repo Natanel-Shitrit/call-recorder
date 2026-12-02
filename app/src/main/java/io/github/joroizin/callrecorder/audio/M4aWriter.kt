@@ -8,8 +8,11 @@ import java.io.File
 import java.nio.ByteOrder
 import kotlin.math.min
 
-/** Encodes 16-bit mono PCM to AAC-LC and writes it into an .m4a container. */
-class M4aWriter(file: File, private val sampleRate: Int, bitrate: Int) {
+/**
+ * Encodes 16-bit PCM to AAC-LC and writes it into an .m4a container. With two [channels] the
+ * samples are interleaved (left, right, left, ...).
+ */
+class M4aWriter(file: File, private val sampleRate: Int, bitrate: Int, private val channels: Int = 1) {
 
     private val codec: MediaCodec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
     private val muxer = MediaMuxer(file.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
@@ -20,7 +23,7 @@ class M4aWriter(file: File, private val sampleRate: Int, bitrate: Int) {
     private var lastPtsUs = -1L
 
     init {
-        val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, 1).apply {
+        val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, channels).apply {
             setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
             setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 64 * 1024)
@@ -31,16 +34,18 @@ class M4aWriter(file: File, private val sampleRate: Int, bitrate: Int) {
 
     fun write(samples: ShortArray, length: Int) {
         var offset = 0
-        while (offset < length) {
+        val end = length - length % channels
+        while (offset < end) {
             val index = codec.dequeueInputBuffer(TIMEOUT_US)
             if (index >= 0) {
                 val buffer = codec.getInputBuffer(index)!!
                 buffer.clear()
                 val shorts = buffer.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-                val n = min(shorts.remaining(), length - offset)
+                // Whole frames only, so a stereo pair is never split across two buffers.
+                val n = min(shorts.remaining(), end - offset).let { it - it % channels }
                 shorts.put(samples, offset, n)
                 codec.queueInputBuffer(index, 0, n * 2, ptsUs(), 0)
-                framesQueued += n
+                framesQueued += n / channels
                 offset += n
             }
             drain(endOfStream = false)

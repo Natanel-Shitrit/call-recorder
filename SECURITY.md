@@ -34,6 +34,8 @@ Examples of problems that are in scope:
 - another app or a person with brief physical access reading or exporting recordings, call
   details or the diagnostic log;
 - the accessibility service being able to observe or act on more than documented;
+- the high-quality capture service, which runs as the adb shell user through Shizuku, doing anything
+  other than reading call audio during a call, or being usable by another app;
 - any path by which data leaves the device without the user explicitly sharing it;
 - phone numbers or names ending up in the diagnostic log or in logcat.
 

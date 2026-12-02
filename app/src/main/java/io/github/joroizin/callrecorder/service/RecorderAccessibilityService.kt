@@ -9,13 +9,21 @@ import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import android.view.accessibility.AccessibilityEvent
 import io.github.joroizin.callrecorder.app
 import io.github.joroizin.callrecorder.audio.CallRecorder
+import io.github.joroizin.callrecorder.audio.DirectRecorder
+import io.github.joroizin.callrecorder.audio.chooseRecording
+import io.github.joroizin.callrecorder.data.AppSettings
+import io.github.joroizin.callrecorder.data.Boost
 import io.github.joroizin.callrecorder.data.CallKind
 import io.github.joroizin.callrecorder.data.DiagLog
+import io.github.joroizin.callrecorder.data.Source
+import io.github.joroizin.callrecorder.shell.CaptureStream
+import io.github.joroizin.callrecorder.shell.IShellCapture
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.util.concurrent.ExecutorService
@@ -24,7 +32,12 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
-data class ActiveRecording(val kind: CallKind, val startedAt: Long)
+data class ActiveRecording(
+    val kind: CallKind,
+    val startedAt: Long,
+    /** True while the call audio itself is being captured, false while only the microphone is. */
+    val highQuality: Boolean = false,
+)
 
 /**
  * The recorder. It is an accessibility service for one reason only: while a call is active,
@@ -33,17 +46,45 @@ data class ActiveRecording(val kind: CallKind, val startedAt: Long)
  *
  * The service handles no accessibility events. It watches the telephony call state and the audio
  * mode, and records for as long as a call is active.
+ *
+ * With "high quality recording" turned on and Shizuku running, a call is additionally captured
+ * from the call audio itself (in the code: the "direct" take). The microphone recording still
+ * runs alongside as a safety net and is dropped at the end of the call once the direct one is
+ * known to be good, so turning the option on can never cost a recording.
  */
 class RecorderAccessibilityService : AccessibilityService() {
 
-    private class Session(
+    /** A direct capture in progress: its row in the store, its encoder and the capture service. */
+    private class DirectTake(
         val id: Long,
+        val recorder: DirectRecorder,
+        val service: IShellCapture,
+        /** How long after the microphone recording this one was up. */
+        val startDelayMs: Long,
+    )
+
+    private class Session(
+        /** Row of the microphone recording; null if the microphone could not be opened. */
+        val id: Long?,
         val kind: CallKind,
         /** Best guess of when the call was created, used to find it in the call log. */
         val anchor: Long,
-        val recorder: CallRecorder,
-        val savedCallVolume: Int?,
-    )
+        val recorder: CallRecorder?,
+        /** The user asked for direct capture for this kind of call. */
+        val directWanted: Boolean,
+    ) {
+        val startedAt: Long = SystemClock.elapsedRealtime()
+
+        var savedCallVolume: Int? = null
+
+        /** Set on the main thread once the direct capture is running. */
+        @Volatile
+        var direct: DirectTake? = null
+
+        /** Why direct capture was wanted but not used, in words for the user. */
+        @Volatile
+        var directProblem: String? = null
+    }
 
     private val main = Handler(Looper.getMainLooper())
     private var io: ExecutorService = Executors.newSingleThreadExecutor()
@@ -69,6 +110,15 @@ class RecorderAccessibilityService : AccessibilityService() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var purgeTask: ScheduledFuture<*>? = null
 
+    /** Connection to the Shizuku capture process; only ever up around a call. */
+    private var link: ShellLink? = null
+
+    /** Recordings that have stopped but are still being finalized on the io thread. */
+    private var finalizing = 0
+
+    /** So that a direct-capture outage is reported once per kind of call, not after every call. */
+    private val directProblemNotified = java.util.concurrent.ConcurrentHashMap.newKeySet<CallKind>()
+
     private val modeListener = AudioManager.OnModeChangedListener { mode ->
         DiagLog.log("audio mode -> ${modeName(mode)}")
         evaluate()
@@ -81,6 +131,8 @@ class RecorderAccessibilityService : AccessibilityService() {
                 ringStartedAt = System.currentTimeMillis()
             }
             callState = state
+            // Starting the capture process takes a moment; the ringing phase is free time for it.
+            if (state == TelephonyManager.CALL_STATE_RINGING && app.settings.flow.value.recordPhoneCalls) prewarmDirect()
             evaluate()
             if (state == TelephonyManager.CALL_STATE_IDLE) ringStartedAt = 0L
         }
@@ -106,6 +158,7 @@ class RecorderAccessibilityService : AccessibilityService() {
         if (io.isShutdown) io = Executors.newSingleThreadExecutor()
         if (scheduler.isShutdown) scheduler = Executors.newSingleThreadScheduledExecutor()
         instance = this
+        link = ShellLink(this)
         _connected.value = true
         DiagLog.log("accessibility service connected")
         // This process stays alive for as long as the service is enabled, so it is the natural
@@ -151,6 +204,8 @@ class RecorderAccessibilityService : AccessibilityService() {
         telephonyCallback?.let { telephony.unregisterTelephonyCallback(it) }
         telephonyCallback = null
         stopSession("service disabled")
+        link?.disconnect()
+        link = null
         io.shutdown()
         try {
             io.awaitTermination(5, TimeUnit.SECONDS)
@@ -218,6 +273,8 @@ class RecorderAccessibilityService : AccessibilityService() {
         if (session == null) {
             val kind = wantedKind()
             if (kind != null && !suppressedForThisCall) {
+                // The capture process takes a moment to start; begin as soon as a call is likely.
+                prewarmDirect()
                 pendingKind = kind
                 // Internet calls are detected through the audio mode alone, which some apps flip
                 // briefly for other reasons, so wait a little longer before trusting it.
@@ -226,6 +283,7 @@ class RecorderAccessibilityService : AccessibilityService() {
         } else if (!active) {
             main.postDelayed(stopRunnable, 700L)
         }
+        releaseLinkIfIdle()
     }
 
     fun stopByUser() {
@@ -247,15 +305,22 @@ class RecorderAccessibilityService : AccessibilityService() {
         }
         val now = System.currentTimeMillis()
         val settings = app.settings.flow.value
-        DiagLog.log("starting $kind recording (mode=${modeName(audioManager.mode)}, state=${callStateName(callState)})")
+        val directWanted = settings.directCapture
+        val shizuku = if (directWanted) ShizukuAccess.state(this) else null
+        DiagLog.log(
+            "starting $kind recording (mode=${modeName(audioManager.mode)}, state=${callStateName(callState)}" +
+                (if (shizuku != null) ", shizuku=$shizuku" else "") + ")"
+        )
 
         enterForeground(kind, now)
         acquireWakeLock()
 
         val (id, file) = app.store.begin(now, kind)
         val recorder = CallRecorder(this, file, settings.boost, settings.bitrateKbps * 1000)
-        if (!recorder.start()) {
-            app.store.delete(id)
+        val micStarted = recorder.start()
+        if (!micStarted) app.store.delete(id)
+        val useDirect = shizuku == ShizukuAccess.State.READY
+        if (!micStarted && !useDirect) {
             leaveForeground()
             releaseWakeLock()
             suppressedForThisCall = true
@@ -263,10 +328,129 @@ class RecorderAccessibilityService : AccessibilityService() {
             return
         }
 
-        val savedVolume = if (kind == CallKind.PHONE && settings.maximizeCallVolume) maximizeCallVolume() else null
         val anchor = if (kind == CallKind.PHONE && ringStartedAt > 0) ringStartedAt else now
-        session = Session(id, kind, anchor, recorder, savedVolume)
+        val s = Session(id.takeIf { micStarted }, kind, anchor, recorder.takeIf { micStarted }, directWanted)
+        session = s
         _active.value = ActiveRecording(kind, now)
+        if (useDirect) {
+            startDirect(s, settings)
+        } else {
+            s.directProblem = when (shizuku) {
+                ShizukuAccess.State.NOT_INSTALLED -> "Shizuku is not installed"
+                ShizukuAccess.State.NOT_RUNNING ->
+                    "Shizuku is not running. It has to be started again every time the phone restarts"
+                ShizukuAccess.State.NOT_ALLOWED -> "Shizuku has not been allowed to work for Call Recorder"
+                else -> null
+            }
+            raiseCallVolume(s, settings)
+        }
+    }
+
+    /** A louder earpiece only helps the microphone; a working direct capture has no use for it. */
+    private fun raiseCallVolume(s: Session, settings: AppSettings) {
+        if (s.kind == CallKind.PHONE && settings.maximizeCallVolume && s.recorder != null && s.savedCallVolume == null) {
+            s.savedCallVolume = maximizeCallVolume()
+        }
+    }
+
+    private fun prewarmDirect() {
+        if (app.settings.flow.value.directCapture && ShizukuAccess.state(this) == ShizukuAccess.State.READY) {
+            link?.connect()
+        }
+    }
+
+    /** The capture process only lives for the length of a call. */
+    private fun releaseLinkIfIdle() {
+        if (session == null && finalizing == 0 && !callActive() && callState != TelephonyManager.CALL_STATE_RINGING) {
+            link?.disconnect()
+        }
+    }
+
+    /**
+     * Brings up the capture process and starts a second recording from the call audio. All of it
+     * happens in the background while the microphone recording is already running.
+     */
+    private fun startDirect(s: Session, settings: AppSettings) {
+        val link = link
+        if (link == null || !link.connect()) {
+            directFailed(s, settings, "Shizuku could not be reached")
+            return
+        }
+        link.whenConnected(DIRECT_CONNECT_TIMEOUT_MS) { service ->
+            if (session !== s) return@whenConnected
+            if (service == null) {
+                directFailed(s, settings, "the capture service did not start")
+                return@whenConnected
+            }
+            try {
+                // Opening the call audio is a blocking call into the other process. It gets a
+                // thread of its own: the io thread finishes the microphone recording and must
+                // never be held up by a capture process that does not answer.
+                Thread({
+                    var detail: String? = null
+                    val mode = if (s.kind == CallKind.VOIP) CaptureStream.MODE_INTERNET else CaptureStream.MODE_PHONE
+                    val pipe = try {
+                        service.start(mode).also { if (it == null) detail = service.lastError() }
+                    } catch (e: Exception) {
+                        detail = e.toString()
+                        null
+                    }
+                    main.post {
+                        when {
+                            pipe == null -> {
+                                DiagLog.log("high quality: could not open the call audio: $detail")
+                                if (session === s) directFailed(s, settings, "the call audio could not be opened")
+                            }
+                            // The call ended in the meantime; the capture process is shut down with the link.
+                            session !== s -> runCatching { pipe.close() }
+                            else -> {
+                                val (id, file) = app.store.begin(System.currentTimeMillis(), s.kind, Source.DIRECT)
+                                val recorder = DirectRecorder(
+                                    file = file,
+                                    bitratePerChannel = settings.bitrateKbps * 1000,
+                                    separateChannels = settings.separateChannels,
+                                    maxGainDb = if (settings.boost == Boost.OFF) 0f else DIRECT_MAX_GAIN_DB,
+                                    onLost = { main.post { showQuality(s, highQuality = false) } },
+                                )
+                                recorder.start(pipe)
+                                val delay = SystemClock.elapsedRealtime() - s.startedAt
+                                s.direct = DirectTake(id, recorder, service, delay)
+                                DiagLog.log("high quality: recording ($delay ms after the microphone)")
+                                showQuality(s, highQuality = true)
+                            }
+                        }
+                    }
+                }, "DirectStart").apply { isDaemon = true }.start()
+            } catch (e: RuntimeException) {
+                directFailed(s, settings, "the capture could not be started")
+            }
+        }
+    }
+
+    /** Updates what the app and the notification say about the recording in progress. */
+    private fun showQuality(s: Session, highQuality: Boolean) {
+        if (session !== s) return
+        val current = _active.value ?: return
+        if (current.highQuality == highQuality) return
+        _active.value = current.copy(highQuality = highQuality)
+        try {
+            Notifications.updateRecording(this, s.kind, current.startedAt, highQuality)
+        } catch (e: Exception) {
+            DiagLog.log("could not update the notification: $e")
+        }
+    }
+
+    private fun directFailed(s: Session, settings: AppSettings, problem: String) {
+        DiagLog.log("high quality: not available: $problem")
+        s.directProblem = problem
+        if (s.recorder == null) {
+            // Neither the microphone nor the call audio: there is nothing to record with.
+            suppressedForThisCall = true
+            stopSession("no audio source")
+            Notifications.alert(this, "Call not recorded", "The microphone could not be opened.")
+        } else {
+            raiseCallVolume(s, settings)
+        }
     }
 
     private fun stopSession(reason: String) {
@@ -275,36 +459,82 @@ class RecorderAccessibilityService : AccessibilityService() {
         _active.value = null
         s.savedCallVolume?.let { restoreCallVolume(it) }
         val endedAt = System.currentTimeMillis()
+        finalizing++
         io.execute {
-            val result = s.recorder.stop()
-            DiagLog.log(
-                "recording finished ($reason): ${result.durationMs} ms, input ${"%.1f".format(result.inputLevelDb)} dBFS, " +
-                    "silenced ${result.silencedPercent}%, error=${result.error}"
-            )
-            if (result.durationMs < MIN_DURATION_MS) {
-                app.store.delete(s.id)
-            } else {
-                app.store.finish(s.id, result.durationMs, result.silencedPercent)
-                if (result.silencedPercent >= 50) {
+            val mic = s.recorder?.stop()
+            if (mic != null) {
+                DiagLog.log(
+                    "recording finished ($reason): ${mic.durationMs} ms, input ${"%.1f".format(mic.inputLevelDb)} dBFS, " +
+                        "silenced ${mic.silencedPercent}%, error=${mic.error}"
+                )
+            }
+            val take = s.direct
+            val direct = take?.recorder?.stop { take.service.stop() }
+            val stats = direct?.stats
+            if (direct != null) {
+                DiagLog.log(
+                    "high quality: finished: ${direct.format?.describe}, ${stats?.durationMs} ms, " +
+                        "you ${"%.1f".format(stats?.nearLevelDb)} dBFS, other party ${"%.1f".format(stats?.farLevelDb)} dBFS " +
+                        "(heard for ${stats?.farEndActiveMs} ms), complete=${stats?.completed}, " +
+                        "longest stall ${stats?.longestStallMs} ms, error=${direct.error}"
+                )
+            }
+
+            val micMs = mic?.durationMs?.takeIf { it >= MIN_DURATION_MS }
+            val directStats = stats?.takeIf { it.durationMs >= MIN_DURATION_MS }
+            val keep = chooseRecording(micMs, directStats, take?.startDelayMs ?: 0)
+            if (take != null) DiagLog.log("high quality: keeping ${keep.label}")
+
+            val kept = ArrayList<Long>()
+            if (s.id != null) {
+                if (keep.mic && mic != null) {
+                    app.store.finish(s.id, mic.durationMs, mic.silencedPercent)
+                    kept += s.id
+                } else {
+                    app.store.delete(s.id)
+                }
+            }
+            if (take != null) {
+                if (keep.direct && directStats != null) {
+                    app.store.finish(take.id, directStats.durationMs, 0)
+                    kept += take.id
+                } else {
+                    app.store.delete(take.id)
+                }
+            }
+
+            if (keep.direct) directProblemNotified -= s.kind
+            when {
+                keep.mic && !keep.direct && mic != null && mic.silencedPercent >= 50 -> Notifications.alert(
+                    this,
+                    "Recording is silent",
+                    "Android blocked the microphone during this call. Check that the Call Recorder accessibility service is still enabled.",
+                )
+                s.directWanted && keep.mic && !keep.direct && directProblemNotified.add(s.kind) -> {
+                    val problem = s.directProblem
+                        ?: if (take != null) "the call audio did not carry the other person's voice" else "it was not ready in time"
                     Notifications.alert(
                         this,
-                        "Recording is silent",
-                        "Android blocked the microphone during this call. Check that the Call Recorder accessibility service is still enabled.",
+                        "Recorded in standard quality",
+                        "High quality recording was not available: $problem. The call was recorded through the microphone instead.",
                     )
                 }
             }
-            val saved = result.durationMs >= MIN_DURATION_MS
             purgeExpired()
             main.post {
-                if (saved && s.kind == CallKind.PHONE) {
-                    // The call log entry only exists once the call itself has ended.
-                    if (phoneCallActive()) awaitingCallEnd += AwaitingCallEnd(s.id, s.anchor)
-                    else resolveCallInfo(s.id, s.anchor, endedAt, attempt = 0)
+                finalizing--
+                if (s.kind == CallKind.PHONE) {
+                    for (id in kept) {
+                        // The call log entry only exists once the call itself has ended.
+                        if (phoneCallActive()) awaitingCallEnd += AwaitingCallEnd(id, s.anchor)
+                        else resolveCallInfo(id, s.anchor, endedAt, attempt = 0)
+                    }
                 }
                 if (session == null) {
                     leaveForeground()
                     releaseWakeLock()
                 }
+                releaseLinkIfIdle()
             }
         }
     }
@@ -397,6 +627,10 @@ class RecorderAccessibilityService : AccessibilityService() {
         private const val MIN_DURATION_MS = 1_000L
         private const val MAX_CALL_MS = 6 * 60 * 60 * 1000L
         private const val PURGE_INTERVAL_HOURS = 6L
+        private const val DIRECT_CONNECT_TIMEOUT_MS = 8_000L
+
+        /** The call audio is already at a sensible level; this only evens out quiet speakers. */
+        private const val DIRECT_MAX_GAIN_DB = 12f
         private val CALL_LOG_DELAYS_MS = longArrayOf(1_500, 3_000, 6_000, 12_000)
 
         @Volatile

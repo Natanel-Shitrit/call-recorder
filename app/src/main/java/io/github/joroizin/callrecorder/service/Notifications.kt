@@ -35,7 +35,7 @@ object Notifications {
         )
     }
 
-    fun recording(context: Context, kind: CallKind, startedAt: Long): Notification {
+    fun recording(context: Context, kind: CallKind, startedAt: Long, highQuality: Boolean = false): Notification {
         val stop = PendingIntent.getService(
             context,
             1,
@@ -46,7 +46,8 @@ object Notifications {
         return Notification.Builder(context, CHANNEL_RECORDING)
             .setSmallIcon(R.drawable.ic_mic)
             .setContentTitle(if (kind == CallKind.VOIP) "Recording internet call" else "Recording call")
-            .setContentText("Tap to open Call Recorder")
+            .setContentText(qualityLabel(highQuality))
+            .setOnlyAlertOnce(true)
             .setContentIntent(openApp(context))
             .setOngoing(true)
             .setWhen(startedAt)
@@ -59,6 +60,16 @@ object Notifications {
                 ).build()
             )
             .build()
+    }
+
+    /** How the recording in progress is being made, in the words used throughout the app. */
+    fun qualityLabel(highQuality: Boolean): String =
+        if (highQuality) "High quality" else "Standard quality (microphone)"
+
+    /** Replaces the ongoing notification, for when the quality changes during a call. */
+    fun updateRecording(context: Context, kind: CallKind, startedAt: Long, highQuality: Boolean) {
+        context.getSystemService(NotificationManager::class.java)
+            .notify(ID_RECORDING, recording(context, kind, startedAt, highQuality))
     }
 
     /** Tells the user that a call was not (properly) recorded. */

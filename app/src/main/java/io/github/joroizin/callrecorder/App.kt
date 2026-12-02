@@ -6,6 +6,7 @@ import io.github.joroizin.callrecorder.data.DiagLog
 import io.github.joroizin.callrecorder.data.RecordingStore
 import io.github.joroizin.callrecorder.data.SettingsStore
 import io.github.joroizin.callrecorder.service.Notifications
+import io.github.joroizin.callrecorder.service.ShizukuAccess
 
 class App : Application() {
     lateinit var settings: SettingsStore
@@ -23,6 +24,7 @@ class App : Application() {
         store.removeUnfinished()
         purgeExpired()
         Notifications.createChannels(this)
+        ShizukuAccess.init()
     }
 
     /**

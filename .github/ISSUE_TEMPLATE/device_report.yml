@@ -52,6 +52,19 @@ body:
         - Not tested
     validations:
       required: true
+  - type: dropdown
+    id: high-quality
+    attributes:
+      label: High quality recording (Shizuku)
+      description: Optional. The README explains how to check this over adb without installing Shizuku.
+      options:
+        - Recorded, both sides audible
+        - Recorded, only my side audible
+        - Recorded but silent
+        - Could not open the call audio
+        - Not tested
+    validations:
+      required: true
   - type: textarea
     id: notes
     attributes:

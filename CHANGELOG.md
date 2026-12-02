@@ -5,7 +5,28 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
-Nothing yet.
+### Added
+
+- **Settings → Recording quality → High quality recording** (optional, off by default). With the
+  free [Shizuku](https://github.com/RikkaApps/Shizuku) app installed and running, phone calls
+  and internet calls are recorded from the call audio itself instead of the microphone, so the
+  other person is as clear as you are, also on a headset. The setting explains the three setup
+  steps. The microphone recording keeps running as a safety net and is used whenever the high
+  quality one is missing, incomplete or silent, so nothing changes when Shizuku is not running.
+- **Keep the two sides separate**: saves high quality recordings in stereo, with you on the left
+  and the other person on the right.
+- The app and the recording notification show during a call whether it is being recorded in
+  **High quality** or **Standard quality (microphone)**, and recordings taken from the call audio
+  are marked "High quality" in the list.
+- **Settings → Recording quality** explains the two ways of recording, each with a diagram of
+  how the sound reaches the recording.
+- Debug builds contain `CaptureProbe`, which tests over adb whether a phone exposes call audio.
+
+### Changed
+
+- The app now bundles the Shizuku client library (MIT licence) and declares Shizuku's
+  permission and provider. They do nothing unless high quality recording is turned on. The app still
+  has no internet permission.
 
 ## 1.1 - 2026-12-02
 

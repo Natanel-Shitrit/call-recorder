@@ -16,6 +16,10 @@ so the most valuable contribution is a compatibility report. Open a
 with your phone model, Android version and whether calls were recorded, even if everything
 worked.
 
+Reports about the optional high quality recording are especially useful, because it has been
+tried on very few phones. You do not need Shizuku to find out whether your phone supports it: the
+[README](README.md#troubleshooting) describes a probe that checks over adb.
+
 ### Report a bug
 
 Open a [bug report](https://github.com/joroizin/call-recorder/issues/new?template=bug_report.yml)
@@ -41,7 +45,9 @@ approach first. A few things are deliberately out of scope:
 
 - **Network access of any kind** (cloud upload, sync, analytics, crash reporting). The app has no
   internet permission and that is a core promise.
-- **Root-only or system-app capture paths.** The goal is to work on a stock, unrooted phone.
+- **Root-only or system-app capture paths.** The app must keep working out of the box on a
+  stock, unrooted phone. High quality recording through Shizuku is the one optional exception,
+  and it stays optional.
 - **Widening the accessibility service** so that it receives screen events or window content.
 
 ## Development setup
@@ -75,8 +81,9 @@ real call, and check the result in the diagnostic log.
 7. If the change is visible to users, add a line under "Unreleased" in
    [CHANGELOG.md](CHANGELOG.md).
 
-New dependencies need a good reason. The app is small, has no third-party SDKs, and should stay
-easy to audit.
+New dependencies need a good reason. The app is small, its only third-party code is the Shizuku
+client library, and it should stay easy to audit. Code that runs in the Shizuku capture process
+needs a particularly good reason: it has far more rights than the app itself.
 
 ## Translations
 

@@ -98,15 +98,16 @@ fun SettingsScreen(
             SectionTitle("Sound")
             ChoiceRow(
                 title = "Volume boost",
-                description = "The other person is picked up through the microphone and is much quieter " +
-                    "than you. Boost raises quiet speech automatically; higher levels also raise background noise.",
+                description = "In standard quality the other person is picked up through the microphone and is " +
+                    "much quieter than you. Boost raises quiet speech automatically; higher levels also " +
+                    "raise background noise.",
                 options = Boost.entries.map { it.label },
                 selected = settings.boost.ordinal,
             ) { i -> store.update { it.copy(boost = Boost.entries[i]) } }
             SwitchRow(
                 title = "Maximize call volume while recording",
-                description = "Turns the earpiece up for the duration of the call so the other person is " +
-                    "captured more clearly, then restores your volume.",
+                description = "Standard quality only. Turns the earpiece up for the duration of the call so the " +
+                    "other person is captured more clearly, then restores your volume.",
                 checked = settings.maximizeCallVolume,
             ) { v -> store.update { it.copy(maximizeCallVolume = v) } }
             ChoiceRow(
@@ -115,6 +116,32 @@ fun SettingsScreen(
                 options = BITRATES.map { "$it kbps" },
                 selected = BITRATES.indexOf(settings.bitrateKbps).coerceAtLeast(0),
             ) { i -> store.update { it.copy(bitrateKbps = BITRATES[i]) } }
+
+            SectionTitle("Recording quality")
+            Text(
+                "Call Recorder can record a call in two ways. It always works in standard quality; high quality " +
+                    "is an optional upgrade.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+            )
+            QualityExplainer(Modifier.padding(horizontal = 16.dp))
+            Spacer(Modifier.height(4.dp))
+            SwitchRow(
+                title = "High quality recording",
+                description = "Record phone calls and internet calls in high quality whenever Shizuku is " +
+                    "running. A call is still recorded in standard quality when it is not.",
+                checked = settings.directCapture,
+            ) { v -> store.update { it.copy(directCapture = v) } }
+            if (settings.directCapture) {
+                HighQualitySetupCard(Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                SwitchRow(
+                    title = "Keep the two sides separate",
+                    description = "Saves high quality recordings in stereo: you on the left, the other person " +
+                        "on the right. Off mixes both into one channel, which sounds right on every player.",
+                    checked = settings.separateChannels,
+                ) { v -> store.update { it.copy(separateChannels = v) } }
+            }
 
             SectionTitle("Storage")
             RetentionRow(
@@ -145,8 +172,9 @@ fun SettingsScreen(
 
             SectionTitle("Troubleshooting")
             Text(
-                "For the clearest recording of the other person, use the speakerphone. " +
-                    "Bluetooth and wired headsets keep their voice out of the phone's microphone entirely.",
+                "In standard quality, use the speakerphone for the clearest recording of the other person; " +
+                    "Bluetooth and wired headsets keep their voice out of the phone's microphone entirely. " +
+                    "High quality recording does not have this limit.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 16.dp),

@@ -13,8 +13,12 @@ unless you share it yourself.
 - Built-in player, search, share and "save a copy"
 - Optional recording of internet calls (WhatsApp, Signal, Telegram and similar)
 - Automatic volume levelling so the quieter side of the call is audible
+- Optional **high quality recording**: with the free Shizuku app, calls are recorded from the
+  call audio itself, so both sides are equally clear, also on a headset
+- Shows during every call whether it is being recorded in high or standard quality
 - Old recordings are deleted automatically after 90 days (configurable, from 1 day to forever)
-- No ads, no analytics, no network access, no third-party SDKs
+- No ads, no analytics, no network access. The only third-party code is the small open-source
+  Shizuku client library, used for high quality recording and idle unless you turn that on
 
 > [!IMPORTANT]
 > **Recording calls is regulated, and the rules differ by country and state.** Many places
@@ -25,7 +29,9 @@ unless you share it yourself.
 > [!WARNING]
 > **This project was vibe-coded.** All of the code was written by an AI coding assistant, and I
 > have never read or reviewed it myself. It works on my phone, but treat it as unaudited
-> software: read the source before you trust it with anything that matters to you.
+> software: read the source before you trust it with anything that matters to you. That applies
+> most of all to high quality recording, the one part that runs with more rights than an
+> ordinary app.
 
 ## Status
 
@@ -34,11 +40,58 @@ Pixel 10 Pro. It relies on behaviour of the Android audio policy that is in AOSP
 that device makers can change, so it may not work on every phone. Reports from other devices,
 working or not, are very welcome: see [Contributing](#contributing).
 
+High quality recording is new and experimental. It works on the Pixel 10 Pro (Android 17) it
+was developed on, but it depends on what the phone's audio hardware exposes to the adb shell
+user, which varies even more between devices than the default technique.
+
 The app is not on Google Play and cannot be: Play policy does not allow the accessibility API to
 be used for call recording. [Download the APK](#download) from the Releases page or
 [build it from source](#build).
 
+## Two ways to record: standard and high quality
+
+The app can record a call in two ways. Standard quality always works and needs nothing but the app.
+High quality is an optional upgrade that needs one more app, Shizuku.
+
+| | Standard quality | High quality |
+| --- | --- | --- |
+| What is recorded | The phone's microphone | The call audio inside the phone |
+| You | Clear | Clear |
+| The other person | Faint: only what the microphone picks up from the earpiece | Clear |
+| On a headset | The other person is almost missing | Both sides clear |
+| On speakerphone | Best case for this method | Both sides clear |
+| Needs | Nothing extra | [Shizuku](#high-quality-recording-optional), started again after every restart |
+
+**Standard quality.** The other person's voice has to leave the earpiece and travel through the air
+to the microphone, and most of it is lost on the way:
+
+```mermaid
+flowchart LR
+    other([Other person]) --> ear[Earpiece]
+    ear -. through the air .-> mic[Microphone]
+    you([You]) --> mic
+    mic --> rec[("Recording<br/>you: clear, other person: faint")]
+```
+
+**High quality.** Both voices are taken from the call audio inside the phone, before the other
+person's voice ever becomes sound:
+
+```mermaid
+flowchart LR
+    other([Other person]) --> call[Call audio inside the phone]
+    you([You]) --> call
+    call --> rec[("Recording<br/>both sides clear")]
+```
+
+While a call is being recorded, the banner in the app and the recording notification say which
+of the two is in use: **High quality** or **Standard quality (microphone)**. In the list, recordings
+made from the call audio are marked **High quality**. The same explanation, with the same
+pictures, is in the app under **Settings → Recording quality**.
+
 ## How it works
+
+The sections below explain the two methods in technical terms: first the default, standard quality
+one, then high quality recording.
 
 Since Android 10, the system silences microphone capture for every ordinary app while a call is
 active. Capturing the real call audio (`VOICE_CALL` / `VOICE_DOWNLINK`) needs
@@ -77,6 +130,42 @@ automatic leveller, but physics still applies:
 - Speakerphone gives the best recording of the other person.
 - Bluetooth or wired headsets keep their voice out of the microphone almost entirely.
 
+High quality recording, described next, does not have this limit.
+
+### High quality recording
+
+The real call audio is reserved for apps holding `CAPTURE_AUDIO_OUTPUT`. No sideloaded app can
+hold it, but the **adb shell user** does: it is how a computer records a phone's audio over a
+USB cable. [Shizuku](https://github.com/RikkaApps/Shizuku) is an open-source app that, once you
+have started it through Android's wireless debugging, lets an app you approve run code as that
+shell user without a computer.
+
+Call Recorder uses that for one small class,
+[ShellCaptureService](app/src/main/java/io/github/joroizin/callrecorder/shell/ShellCaptureService.kt).
+During a phone call it opens the `VOICE_UPLINK` and `VOICE_DOWNLINK` audio sources (your side and
+the other side, separately) and streams the raw audio to the app through a pipe. Levelling,
+mixing, encoding and storage happen in the app as usual.
+
+Internet calls do not use the telephony audio, so there is nothing to read there. For those the
+service records your side from the microphone and the other side from what the calling app
+plays: it registers an audio policy that routes a copy of everything played as "voice
+communication" into a recorder while the sound still reaches your ear
+([PlaybackCapture](app/src/main/java/io/github/joroizin/callrecorder/shell/PlaybackCapture.kt)).
+This uses system APIs that are not part of the public SDK, and Android limits it to 16 kHz mono.
+
+The microphone (standard quality) recording still runs alongside as a safety net. When the call ends
+the app keeps the high quality recording if it is complete and contains the other person, and
+otherwise keeps the standard quality one, so turning high quality on cannot cost you a recording.
+
+In the source code the high quality path is called "direct" (`DirectRecorder`, `Source.DIRECT`),
+the name it had before it was renamed in the app.
+
+The technique of capturing audio as the shell user comes from
+[scrcpy](https://github.com/Genymobile/scrcpy), and
+[ShizuCallRecorder](https://github.com/kitsumed/ShizuCallRecorder) showed that it works for
+calls through Shizuku. The code here is an independent implementation written against the
+Android APIs; none of theirs is included.
+
 ## Privacy
 
 - **No network access.** The manifest does not request `android.permission.INTERNET`, so the app
@@ -90,6 +179,11 @@ automatic leveller, but physics still applies:
   release builds are not debuggable, so they cannot be pulled over adb.
 - **The diagnostic log has no personal data.** It records audio modes, call states and recorder
   results, never numbers or names.
+- **High quality recording is off unless you turn it on, and its privileged part is tiny.** The
+  process
+  that runs as the shell user only exists during a call. It reads call audio and writes it into
+  a pipe to the app; it opens no files and no network connections. The app talks to Shizuku
+  over Android's local binder IPC, so it still needs no internet permission.
 
 ### Permissions
 
@@ -99,6 +193,7 @@ automatic leveller, but physics still applies:
 | Accessibility service | Recording while a call is active | Yes |
 | Phone state, call log, contacts | Number, name and direction on each recording | No |
 | Notifications | "Recording" notification with a stop button, and failure alerts | No |
+| Shizuku | High quality recording from the call audio | No |
 
 ## Download
 
@@ -148,6 +243,33 @@ toggle as a "restricted setting". To unlock it, open
 Then open the app and follow the setup checklist. It walks through each permission in the table
 above.
 
+## High quality recording (optional)
+
+Out of the box the app records in standard quality, through the microphone, and needs nothing else.
+High quality recording is an extra you can add later for clear recordings of the other person
+([what the difference is](#two-ways-to-record-standard-and-high-quality)). It takes three steps,
+which **Settings → Recording quality → High quality recording** walks you through:
+
+1. **Install Shizuku** from [its website](https://shizuku.rikka.app/download/) or Google Play.
+2. **Start Shizuku**: open it and follow "Start via Wireless debugging". This needs Wi-Fi and
+   Android's developer options.
+3. **Allow Call Recorder** when Shizuku asks.
+
+Things to know before you rely on it:
+
+- **Shizuku stops whenever the phone restarts** and has to be started again (step 2). Until
+  then calls are recorded in standard quality as before, and the app tells you once.
+- During a call the app and its notification show **High quality** or **Standard quality
+  (microphone)**, so you can tell at a glance which one you are getting.
+- Recordings made this way are marked **High quality** in the list.
+- It covers phone calls and, when **Record automatically → Internet calls** is on, internet
+  calls. Internet calls are captured at 16 kHz, a limit set by Android.
+- By default both sides are mixed into one channel. **Keep the two sides separate** saves a
+  stereo file instead, with you on the left and the other person on the right.
+- Shizuku needs USB or wireless debugging to be switched on, and any app you approve in Shizuku
+  gets far-reaching access to the phone. Approve only apps you trust, keep the phone's security
+  updates current, and expect that some banking apps refuse to run while debugging is enabled.
+
 ## Build
 
 You need JDK 21 and the Android SDK (Android Studio installs both). Then:
@@ -181,7 +303,12 @@ and uninstalling the app deletes its recordings.
 app/src/main/java/io/github/joroizin/callrecorder/
   service/RecorderAccessibilityService.kt  call detection, foreground state, session lifecycle
   service/CallInfoResolver.kt              number / name / direction from the call log
+  service/ShizukuAccess.kt                 high quality: Shizuku state and the capture process
+  shell/ShellCaptureService.kt             high quality: the part that runs as the shell user
+  shell/PlaybackCapture.kt                 high quality: the other side of an internet call
   audio/CallRecorder.kt                    AudioRecord(VOICE_RECOGNITION) capture loop
+  audio/DirectRecorder.kt                  high quality: reads the pipe, encodes the file
+  audio/DirectMixer.kt                     high quality: levelling, mixing, which take to keep
   audio/GainProcessor.kt                   automatic gain (pure Kotlin, unit-tested)
   audio/M4aWriter.kt                       AAC-LC encoder + .m4a muxer
   data/                                    SQLite index, settings and retention, diagnostic log
@@ -197,10 +324,37 @@ same lines are in `adb logcat -s CallRec`.
 A recording flagged as silent means the exemption was not in effect: check that the accessibility
 service is still enabled (Android turns it off if the app is force-stopped).
 
+**A call was recorded in standard quality although high quality is on.** The log says why on the
+lines starting with `high quality:` — Shizuku not running, the call audio could not be opened,
+or the capture never heard the other person (some call types, such as Wi-Fi calling on certain
+phones, are not routed where the shell user can read them). In all of these cases the low
+quality recording is kept.
+
+To check whether a phone exposes call audio at all, without installing Shizuku, a debug build
+contains a probe that runs the capture service over adb. Start it during a call:
+
+```sh
+adb push app/build/outputs/apk/debug/app-debug.apk /data/local/tmp/callrec.apk
+adb shell CLASSPATH=/data/local/tmp/callrec.apk app_process /system/bin \
+    io.github.joroizin.callrecorder.shell.CaptureProbe 20 phone
+adb shell rm /data/local/tmp/callrec.apk
+```
+
+It captures for 20 seconds, stores nothing, and prints the level of each side of the call. Use
+`internet` instead of `phone` during a WhatsApp-style call. `internet tone` needs no call at all:
+it plays a faint tone the way a calling app would and checks that the capture hears it.
+
 ## Known limits
 
-- The other person is recorded through the microphone, so they are quieter than you, and barely
-  audible when you use a headset.
+- In standard quality, the other person is recorded through the microphone, so they are quieter than
+  you, and barely audible when you use a headset.
+- High quality recording needs Shizuku to be started again after every restart of the phone and
+  has been tried on very few devices. For internet calls it depends on how the calling app
+  plays its audio, so it may work with some apps and not with others.
+- With high quality on, a call can end up with two recordings: when the high quality one
+  started late or dropped out, the complete standard quality recording is kept next to it.
+- The quality shown during a call is what is being captured at that moment. If the high quality
+  capture turns out to have missed the other person, the standard quality recording is the one kept.
 - A recording interrupted by a crash or reboot is lost (the .m4a index is written at the end).
 - Internet-call recording (off by default) is triggered by the audio mode alone, so it also fires
   for video meetings and anything else that opens a voice-call audio session.

@@ -15,6 +15,15 @@ enum class CallKind { PHONE, VOIP }
 
 enum class Direction { INCOMING, OUTGOING, UNKNOWN }
 
+/** Where the audio of a recording came from. */
+enum class Source {
+    /** The microphone, through the accessibility service. */
+    MIC,
+
+    /** The call audio itself, through Shizuku. */
+    DIRECT,
+}
+
 data class Recording(
     val id: Long,
     val fileName: String,
@@ -27,6 +36,7 @@ data class Recording(
     val sizeBytes: Long,
     /** Share of the recording during which Android reported our capture as silenced. */
     val silencedPercent: Int,
+    val source: Source = Source.MIC,
 ) {
     val title: String
         get() = name?.takeIf { it.isNotBlank() }
@@ -46,6 +56,7 @@ class RecordingStore(context: Context) {
     val recordings: StateFlow<List<Recording>> = _recordings
 
     init {
+        db.writableDatabase // runs any pending schema change before the first query
         reload()
     }
 
@@ -53,7 +64,7 @@ class RecordingStore(context: Context) {
 
     /** Reserves a row and a file for a recording that is about to start. */
     @Synchronized
-    fun begin(startedAt: Long, kind: CallKind): Pair<Long, File> {
+    fun begin(startedAt: Long, kind: CallKind, source: Source = Source.MIC): Pair<Long, File> {
         val base = FILE_STAMP.format(Date(startedAt))
         var name = "$base.m4a"
         var n = 2
@@ -66,6 +77,7 @@ class RecordingStore(context: Context) {
             put("direction", Direction.UNKNOWN.name)
             put("in_progress", 1)
             put("silenced", 0)
+            put("source", source.name)
         })
         return id to File(dir, name)
     }
@@ -142,7 +154,7 @@ class RecordingStore(context: Context) {
     private fun reload() {
         val list = ArrayList<Recording>()
         db.readableDatabase.rawQuery(
-            "SELECT id, file, started_at, duration_ms, kind, direction, number, name, silenced " +
+            "SELECT id, file, started_at, duration_ms, kind, direction, number, name, silenced, source " +
                 "FROM $TABLE WHERE in_progress = 0 ORDER BY started_at DESC",
             null,
         ).use { c ->
@@ -159,6 +171,7 @@ class RecordingStore(context: Context) {
                     name = c.getString(7),
                     sizeBytes = File(dir, file).length(),
                     silencedPercent = c.getInt(8),
+                    source = runCatching { Source.valueOf(c.getString(9)) }.getOrDefault(Source.MIC),
                 )
             }
         }
@@ -185,11 +198,26 @@ class RecordingStore(context: Context) {
                     "number TEXT, " +
                     "name TEXT, " +
                     "silenced INTEGER NOT NULL, " +
-                    "in_progress INTEGER NOT NULL)"
+                    "in_progress INTEGER NOT NULL, " +
+                    "source TEXT NOT NULL DEFAULT 'MIC')"
             )
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+
+        /**
+         * The "source" column arrived after 1.1. It is added here instead of through a version
+         * bump so that an older build can still open the database (SQLite refuses to open a
+         * database with a higher version, and the old code simply ignores the extra column).
+         */
+        override fun onOpen(db: SQLiteDatabase) {
+            if (db.isReadOnly) return
+            val hasSource = db.rawQuery("PRAGMA table_info($TABLE)", null).use { c ->
+                val name = c.getColumnIndexOrThrow("name")
+                generateSequence { if (c.moveToNext()) c.getString(name) else null }.any { it == "source" }
+            }
+            if (!hasSource) db.execSQL("ALTER TABLE $TABLE ADD COLUMN source TEXT NOT NULL DEFAULT 'MIC'")
+        }
     }
 
     private companion object {

@@ -39,6 +39,10 @@ data class AppSettings(
     val maximizeCallVolume: Boolean = false,
     val bitrateKbps: Int = 64,
     val retention: Retention = Retention.DAYS_90,
+    /** Also capture phone calls from the call audio itself, through Shizuku, when it is running. */
+    val directCapture: Boolean = false,
+    /** Direct captures only: keep the two sides apart as a stereo file instead of mixing them. */
+    val separateChannels: Boolean = false,
     /** The user chose "Not now" for the optional setup items on the home screen. */
     val hideSetupHints: Boolean = false,
 )
@@ -58,6 +62,8 @@ class SettingsStore(context: Context) {
             bitrateKbps = prefs.getInt("bitrateKbps", d.bitrateKbps),
             retention = Retention.entries.firstOrNull { it.name == prefs.getString("retention", null) }
                 ?: d.retention,
+            directCapture = prefs.getBoolean("directCapture", d.directCapture),
+            separateChannels = prefs.getBoolean("separateChannels", d.separateChannels),
             hideSetupHints = prefs.getBoolean("hideSetupHints", d.hideSetupHints),
         )
     }
@@ -72,6 +78,8 @@ class SettingsStore(context: Context) {
             .putBoolean("maximizeCallVolume", v.maximizeCallVolume)
             .putInt("bitrateKbps", v.bitrateKbps)
             .putString("retention", v.retention.name)
+            .putBoolean("directCapture", v.directCapture)
+            .putBoolean("separateChannels", v.separateChannels)
             .putBoolean("hideSetupHints", v.hideSetupHints)
             .apply()
         _flow.value = v

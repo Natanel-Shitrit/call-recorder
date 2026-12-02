@@ -50,7 +50,7 @@ android {
             // Not debuggable: recordings in app-private storage can't be pulled with `run-as`.
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = appSigning
         }
     }
@@ -62,6 +62,8 @@ android {
 
     buildFeatures {
         compose = true
+        // The interface between the app and the optional Shizuku capture service.
+        aidl = true
     }
 
     testOptions {
@@ -84,6 +86,9 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.material3)
     implementation(libs.kotlinx.coroutines.android)
+    // Optional "direct capture" mode only. Talks to the Shizuku app over binder; no network.
+    implementation(libs.shizuku.api)
+    implementation(libs.shizuku.provider)
 
     testImplementation(libs.junit)
 }
