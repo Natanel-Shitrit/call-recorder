@@ -1,0 +1,89 @@
+import java.util.Properties
+
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.compose)
+}
+
+val localProps = Properties().apply {
+    val f = rootProject.file("local.properties")
+    if (f.exists()) f.inputStream().use { load(it) }
+}
+
+// Release signing is optional, so a fresh clone builds without any setup. To sign with your own
+// key, add signing.storeFile, signing.storePassword, signing.keyAlias and signing.keyPassword to
+// local.properties (git-ignored). Without them every build is signed with the Android debug key.
+val releaseStoreFile = localProps.getProperty("signing.storeFile")?.let { rootProject.file(it) }
+val hasReleaseSigning = releaseStoreFile?.exists() == true
+
+android {
+    namespace = "io.github.joroizin.callrecorder"
+    compileSdk = 37
+
+    defaultConfig {
+        applicationId = "io.github.joroizin.callrecorder"
+        minSdk = 31
+        targetSdk = 36
+        versionCode = 2
+        versionName = "1.1"
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseStoreFile
+                storePassword = localProps.getProperty("signing.storePassword")
+                keyAlias = localProps.getProperty("signing.keyAlias")
+                keyPassword = localProps.getProperty("signing.keyPassword")
+            }
+        }
+    }
+
+    // One key for every build type, so a debug build installs over a release build and back.
+    val appSigning = signingConfigs.getByName(if (hasReleaseSigning) "release" else "debug")
+
+    buildTypes {
+        debug {
+            signingConfig = appSigning
+        }
+        release {
+            // Not debuggable: recordings in app-private storage can't be pulled with `run-as`.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            signingConfig = appSigning
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    buildFeatures {
+        compose = true
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+}
+
+kotlin {
+    jvmToolchain(21)
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
+dependencies {
+    implementation(libs.androidx.core.ktx)
+    implementation(libs.androidx.activity.compose)
+    implementation(libs.androidx.lifecycle.runtime.compose)
+    implementation(platform(libs.androidx.compose.bom))
+    implementation(libs.androidx.compose.ui)
+    implementation(libs.androidx.compose.material3)
+    implementation(libs.kotlinx.coroutines.android)
+
+    testImplementation(libs.junit)
+}

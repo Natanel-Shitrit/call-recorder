@@ -1,0 +1,40 @@
+# ---- Secrets: never commit ----------------------------------------------------------------
+# Signing key and its passwords. Back these up somewhere safe; without them the installed
+# app can no longer be updated.
+keystore/
+*.jks
+*.keystore
+*.p12
+local.properties
+
+# ---- Build output -------------------------------------------------------------------------
+build/
+dist/
+*.apk
+*.aab
+*.ap_
+*.dex
+captures/
+.externalNativeBuild/
+.cxx/
+
+# ---- Gradle / Kotlin caches ---------------------------------------------------------------
+.gradle/
+.kotlin/
+# The wrapper jar must stay in the repo so ./gradlew works on a fresh clone.
+!gradle/wrapper/gradle-wrapper.jar
+
+# ---- IDEs and editors ---------------------------------------------------------------------
+.idea/
+*.iml
+.vscode/
+.navigation/
+
+# ---- Tools --------------------------------------------------------------------------------
+.claude/
+
+# ---- OS and misc --------------------------------------------------------------------------
+.DS_Store
+Thumbs.db
+*.log
+*.hprof
