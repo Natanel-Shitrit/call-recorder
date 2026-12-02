@@ -205,7 +205,7 @@ Every release is signed with the same key. To check that an APK really comes fro
 compare its signing certificate with the fingerprint below:
 
 ```sh
-apksigner verify --print-certs CallRecorder-1.1.apk
+apksigner verify --print-certs CallRecorder-1.2.apk
 ```
 
 ```
@@ -221,7 +221,7 @@ This is the most reliable route. You need a computer with
 **USB debugging** (or **Wireless debugging**) switched on in the phone's developer options.
 
 ```sh
-adb install -r CallRecorder-1.1.apk
+adb install -r CallRecorder-1.2.apk
 ```
 
 Apps installed this way are normally exempt from Android's "restricted settings" block, and in

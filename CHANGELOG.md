@@ -5,6 +5,10 @@ All notable changes to this project are documented here. The format follows
 
 ## Unreleased
 
+Nothing yet.
+
+## 1.2 - 2026-12-02
+
 ### Added
 
 - **Settings → Recording quality → High quality recording** (optional, off by default). With the
