@@ -79,7 +79,8 @@ class App : Application() {
 
         durationProbeJob = scope.launch {
             runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
-            val batch = HashMap<Long, Long>(DURATION_BATCH_SIZE)
+            val batch = HashMap<Long, Long>(DURATION_LATER_BATCH_SIZE)
+            var flushedFirstBatch = false
             for (rec in missing) {
                 yield()
                 val duration = CallRecordingsScanner.probeDurationMs(this@App, rec.contentUri)
@@ -88,9 +89,11 @@ class App : Application() {
                 } else {
                     unprobableUris.add(rec.uri)
                 }
-                if (batch.size >= DURATION_BATCH_SIZE) {
+                val threshold = if (flushedFirstBatch) DURATION_LATER_BATCH_SIZE else DURATION_FIRST_BATCH_SIZE
+                if (batch.size >= threshold) {
                     store.updateDurations(batch)
                     batch.clear()
+                    flushedFirstBatch = true
                 }
             }
             if (batch.isNotEmpty()) {
@@ -101,7 +104,8 @@ class App : Application() {
 
     private companion object {
         const val AUTO_SYNC_COOLDOWN_MS = 10_000L
-        const val DURATION_BATCH_SIZE = 20
+        const val DURATION_FIRST_BATCH_SIZE = 25
+        const val DURATION_LATER_BATCH_SIZE = 150
     }
 }
 

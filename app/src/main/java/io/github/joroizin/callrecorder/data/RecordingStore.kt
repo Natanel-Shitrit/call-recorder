@@ -155,11 +155,12 @@ class RecordingStore(context: Context) {
         return newIds
     }
 
-    /** Batch-updates probed audio durations (in ms) for newly discovered files. */
+    /** Batch-updates probed audio durations (in ms) for newly discovered files without a full DB reload. */
     @Synchronized
     fun updateDurations(durationsById: Map<Long, Long>) {
         if (durationsById.isEmpty()) return
         val wdb = db.writableDatabase
+        var updatedAny = false
         wdb.beginTransaction()
         try {
             val cv = ContentValues(1)
@@ -167,12 +168,20 @@ class RecordingStore(context: Context) {
                 if (durationMs <= 0L) continue
                 cv.put("duration_ms", durationMs)
                 wdb.update(TABLE, cv, "id = ?", arrayOf(id.toString()))
+                updatedAny = true
             }
             wdb.setTransactionSuccessful()
         } finally {
             wdb.endTransaction()
         }
-        reload()
+        if (!updatedAny) return
+        val current = _recordings.value
+        val patched = ArrayList<Recording>(current.size)
+        for (rec in current) {
+            val dur = durationsById[rec.id]
+            patched += if (dur != null && dur > 0L) rec.copy(durationMs = dur) else rec
+        }
+        _recordings.value = patched
     }
 
     @Synchronized
