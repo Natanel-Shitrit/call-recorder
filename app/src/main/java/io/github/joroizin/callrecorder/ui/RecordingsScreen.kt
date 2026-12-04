@@ -2,6 +2,7 @@ package io.github.joroizin.callrecorder.ui
 
 import android.content.Context
 import android.content.Intent
+import android.provider.DocumentsContract
 import android.text.format.DateFormat
 import android.text.format.DateUtils
 import android.widget.Toast
@@ -29,6 +30,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
@@ -61,7 +63,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.joroizin.callrecorder.R
 import io.github.joroizin.callrecorder.app
@@ -71,7 +72,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.util.Date
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -82,6 +82,7 @@ fun RecordingsScreen(status: SetupStatus, onStatusChanged: () -> Unit, onOpenSet
     val scope = rememberCoroutineScope()
     val recordings by app.store.recordings.collectAsStateWithLifecycle()
     val settings by app.settings.flow.collectAsStateWithLifecycle()
+    val scanning by app.scanning.collectAsStateWithLifecycle()
 
     var query by rememberSaveable { mutableStateOf("") }
     var searching by rememberSaveable { mutableStateOf(false) }
@@ -103,7 +104,7 @@ fun RecordingsScreen(status: SetupStatus, onStatusChanged: () -> Unit, onOpenSet
     }
 
     val exportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("audio/mp4")
+        ActivityResultContracts.CreateDocument("audio/*")
     ) { uri ->
         val recording = pendingExport
         pendingExport = null
@@ -112,7 +113,7 @@ fun RecordingsScreen(status: SetupStatus, onStatusChanged: () -> Unit, onOpenSet
                 val ok = withContext(Dispatchers.IO) {
                     runCatching {
                         context.contentResolver.openOutputStream(uri)!!.use { out ->
-                            app.store.fileOf(recording).inputStream().use { it.copyTo(out) }
+                            context.contentResolver.openInputStream(recording.contentUri)!!.use { it.copyTo(out) }
                         }
                     }.isSuccess
                 }
@@ -159,6 +160,14 @@ fun RecordingsScreen(status: SetupStatus, onStatusChanged: () -> Unit, onOpenSet
                             Icon(painterResource(R.drawable.ic_close), contentDescription = "Close search")
                         }
                     } else {
+                        if (status.hasRecordingsAccess) {
+                            IconButton(
+                                onClick = { app.syncRecordingsAsync() },
+                                enabled = !scanning,
+                            ) {
+                                Icon(painterResource(R.drawable.ic_refresh), contentDescription = "Sync recordings")
+                            }
+                        }
                         if (recordings.isNotEmpty()) {
                             IconButton(onClick = { searching = true }) {
                                 Icon(painterResource(R.drawable.ic_search), contentDescription = "Search")
@@ -173,7 +182,10 @@ fun RecordingsScreen(status: SetupStatus, onStatusChanged: () -> Unit, onOpenSet
         },
     ) { padding ->
         LazyColumn(contentPadding = padding, modifier = Modifier.fillMaxSize()) {
-            if (!status.complete && !settings.hideSetupHints) {
+            if (scanning) {
+                item(key = "scanning") { LinearProgressIndicator(modifier = Modifier.fillMaxWidth()) }
+            }
+            if (!status.ready || (!status.complete && !settings.hideSetupHints)) {
                 item(key = "setup") {
                     SetupCard(
                         status = status,
@@ -187,8 +199,12 @@ fun RecordingsScreen(status: SetupStatus, onStatusChanged: () -> Unit, onOpenSet
             if (filtered.isEmpty()) {
                 item(key = "empty") {
                     EmptyState(
-                        if (recordings.isNotEmpty()) "No recordings match “${query.trim()}”."
-                        else "No call recordings yet."
+                        when {
+                            recordings.isNotEmpty() -> "No recordings match “${query.trim()}”."
+                            !status.ready -> "Connect your GrapheneOS Recordings/CallRecordings folder above to see your calls."
+                            scanning -> "Scanning Recordings/CallRecordings…"
+                            else -> "No call recordings found in Recordings/CallRecordings yet."
+                        }
                     )
                 }
             }
@@ -206,11 +222,10 @@ fun RecordingsScreen(status: SetupStatus, onStatusChanged: () -> Unit, onOpenSet
                         recording = recording,
                         expanded = expandedId == recording.id,
                         player = player,
-                        file = app.store.fileOf(recording),
                         onToggleExpanded = {
                             expandedId = if (expandedId == recording.id) null else recording.id
                         },
-                        onShare = { share(context, app.store.fileOf(recording)) },
+                        onShare = { shareRecording(context, recording) },
                         onExport = {
                             pendingExport = recording
                             exportLauncher.launch(recording.fileName)
@@ -226,15 +241,29 @@ fun RecordingsScreen(status: SetupStatus, onStatusChanged: () -> Unit, onOpenSet
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
             title = { Text("Delete recording?") },
-            text = { Text("The recording of ${recording.title} will be permanently deleted.") },
+            text = {
+                Text("Remove ${recording.title} from Call Notes? You can also delete the file from Recordings/CallRecordings.")
+            },
             confirmButton = {
                 TextButton(onClick = {
                     if (player.currentId == recording.id) player.release()
-                    app.store.delete(recording.id)
+                    scope.launch(Dispatchers.IO) {
+                        runCatching { DocumentsContract.deleteDocument(context.contentResolver, recording.contentUri) }
+                        app.store.delete(recording.id)
+                    }
                     pendingDelete = null
-                }) { Text("Delete") }
+                }) { Text("Delete file") }
             },
-            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("Cancel") } },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = {
+                        if (player.currentId == recording.id) player.release()
+                        app.store.delete(recording.id)
+                        pendingDelete = null
+                    }) { Text("Remove only") }
+                    TextButton(onClick = { pendingDelete = null }) { Text("Cancel") }
+                }
+            },
         )
     }
 }
@@ -255,7 +284,6 @@ private fun RecordingRow(
     recording: Recording,
     expanded: Boolean,
     player: PlayerController,
-    file: File,
     onToggleExpanded: () -> Unit,
     onShare: () -> Unit,
     onExport: () -> Unit,
@@ -306,7 +334,7 @@ private fun RecordingRow(
         )
         AnimatedVisibility(visible = expanded) {
             Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
-                PlayerBar(recording, player, file)
+                PlayerBar(recording, player)
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = onShare) {
                         Icon(painterResource(R.drawable.ic_share), null, Modifier.size(18.dp))
@@ -331,7 +359,8 @@ private fun RecordingRow(
 }
 
 @Composable
-private fun PlayerBar(recording: Recording, player: PlayerController, file: File) {
+private fun PlayerBar(recording: Recording, player: PlayerController) {
+    val context = LocalContext.current
     val isCurrent = player.currentId == recording.id
     val playing = isCurrent && player.isPlaying
     val duration = (if (isCurrent && player.durationMs > 0) player.durationMs.toLong() else recording.durationMs)
@@ -345,7 +374,7 @@ private fun PlayerBar(recording: Recording, player: PlayerController, file: File
     }.coerceIn(0f, duration.toFloat())
 
     Row(verticalAlignment = Alignment.CenterVertically) {
-        FilledIconButton(onClick = { player.toggle(recording.id, file) }) {
+        FilledIconButton(onClick = { player.toggle(context, recording.id, recording.contentUri) }) {
             Icon(
                 painterResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play),
                 contentDescription = if (playing) "Pause" else "Play",
@@ -366,24 +395,27 @@ private fun PlayerBar(recording: Recording, player: PlayerController, file: File
             },
             modifier = Modifier.weight(1f),
         )
-        Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(6.dp))
         Text(
             "${formatDuration(position.toLong())} / ${formatDuration(duration)}",
             style = MaterialTheme.typography.labelMedium,
         )
+        TextButton(onClick = { player.cycleSpeed() }) {
+            val label = if (player.playbackSpeed % 1f == 0f) "${player.playbackSpeed.toInt()}x" else "${player.playbackSpeed}x"
+            Text(label, style = MaterialTheme.typography.labelMedium)
+        }
     }
 }
 
-private fun share(context: Context, file: File) {
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.files", file)
+private fun shareRecording(context: Context, recording: Recording) {
     val send = Intent(Intent.ACTION_SEND)
-        .setType("audio/mp4")
-        .putExtra(Intent.EXTRA_STREAM, uri)
+        .setType(recording.mimeType.ifBlank { "audio/*" })
+        .putExtra(Intent.EXTRA_STREAM, recording.contentUri)
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     context.startActivity(Intent.createChooser(send, "Share recording"))
 }
 
-private fun formatDuration(ms: Long): String = DateUtils.formatElapsedTime(ms / 1000)
+private fun formatDuration(ms: Long): String = DateUtils.formatElapsedTime((ms / 1000L).coerceAtLeast(0L))
 
 private fun startOfDay(time: Long): Long {
     val calendar = java.util.Calendar.getInstance()

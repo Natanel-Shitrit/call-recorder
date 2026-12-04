@@ -5,6 +5,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
 data class AppSettings(
+    /** Persisted SAF tree URI for the GrapheneOS Recordings/CallRecordings directory. */
+    val folderTreeUri: String? = null,
+    val folderDisplayName: String? = null,
+    /** Also scan MediaStore audio under Recordings/CallRecordings when permission is granted. */
+    val useMediaStoreScan: Boolean = true,
     /** The user chose "Not now" for the optional setup items on the home screen. */
     val hideSetupHints: Boolean = false,
 )
@@ -17,6 +22,9 @@ class SettingsStore(context: Context) {
     private fun load(): AppSettings {
         val d = AppSettings()
         return AppSettings(
+            folderTreeUri = prefs.getString("folderTreeUri", d.folderTreeUri),
+            folderDisplayName = prefs.getString("folderDisplayName", d.folderDisplayName),
+            useMediaStoreScan = prefs.getBoolean("useMediaStoreScan", d.useMediaStoreScan),
             hideSetupHints = prefs.getBoolean("hideSetupHints", d.hideSetupHints),
         )
     }
@@ -25,6 +33,9 @@ class SettingsStore(context: Context) {
     fun update(transform: (AppSettings) -> AppSettings) {
         val v = transform(_flow.value)
         prefs.edit()
+            .putString("folderTreeUri", v.folderTreeUri)
+            .putString("folderDisplayName", v.folderDisplayName)
+            .putBoolean("useMediaStoreScan", v.useMediaStoreScan)
             .putBoolean("hideSetupHints", v.hideSetupHints)
             .apply()
         _flow.value = v

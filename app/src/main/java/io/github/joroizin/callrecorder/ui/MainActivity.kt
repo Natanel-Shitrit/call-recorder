@@ -17,6 +17,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import io.github.joroizin.callrecorder.app
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -46,13 +47,21 @@ private fun AppRoot() {
 
     LifecycleResumeEffect(Unit) {
         refresh()
+        if (readSetupStatus(context).hasRecordingsAccess) {
+            context.app.syncRecordingsAsync()
+        }
         onPauseOrDispose { }
     }
 
     when (screen) {
         Screen.RECORDINGS -> RecordingsScreen(
             status = status,
-            onStatusChanged = refresh,
+            onStatusChanged = {
+                refresh()
+                if (readSetupStatus(context).hasRecordingsAccess) {
+                    context.app.syncRecordingsAsync()
+                }
+            },
             onOpenSettings = { screen = Screen.SETTINGS },
         )
 
@@ -60,7 +69,12 @@ private fun AppRoot() {
             BackHandler { screen = Screen.RECORDINGS }
             SettingsScreen(
                 status = status,
-                onStatusChanged = refresh,
+                onStatusChanged = {
+                    refresh()
+                    if (readSetupStatus(context).hasRecordingsAccess) {
+                        context.app.syncRecordingsAsync()
+                    }
+                },
                 onBack = { screen = Screen.RECORDINGS },
                 onOpenDiagnostics = { screen = Screen.DIAGNOSTICS },
             )

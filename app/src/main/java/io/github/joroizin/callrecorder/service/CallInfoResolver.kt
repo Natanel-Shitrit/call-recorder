@@ -12,15 +12,15 @@ import kotlin.math.abs
 data class CallInfo(val direction: Direction, val number: String?, val name: String?)
 
 /**
- * Finds out who a finished call was with by reading the system call log entry that matches the
- * recording's time window. Returns null when nothing matches (yet) or the permission is missing.
+ * Enriches native GrapheneOS call recordings by matching timestamps against the system call log
+ * and resolving phone numbers to contact display names. All permissions are optional.
  */
 object CallInfoResolver {
 
     fun lookup(context: Context, anchor: Long, endedAt: Long): CallInfo? {
         if (!granted(context, Manifest.permission.READ_CALL_LOG)) return null
         val from = anchor - WINDOW_BEFORE_MS
-        val to = endedAt + 2_000
+        val to = endedAt + WINDOW_AFTER_MS
         var best: CallInfo? = null
         var bestDistance = Long.MAX_VALUE
         try {
@@ -57,7 +57,7 @@ object CallInfoResolver {
         return found
     }
 
-    private fun contactName(context: Context, number: String): String? {
+    fun contactName(context: Context, number: String): String? {
         if (!granted(context, Manifest.permission.READ_CONTACTS)) return null
         return try {
             context.contentResolver.query(
@@ -66,7 +66,7 @@ object CallInfoResolver {
                 null,
                 null,
                 null,
-            )?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            )?.use { c -> if (c.moveToFirst()) c.getString(0)?.takeIf { it.isNotBlank() } else null }
         } catch (_: Exception) {
             null
         }
@@ -75,6 +75,7 @@ object CallInfoResolver {
     private fun granted(context: Context, permission: String) =
         context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
 
-    /** An incoming call's log entry is dated when it started ringing, not when it was answered. */
-    private const val WINDOW_BEFORE_MS = 90_000L
+    /** An incoming call's log entry is dated when it started ringing, not when recording started. */
+    private const val WINDOW_BEFORE_MS = 120_000L
+    private const val WINDOW_AFTER_MS = 15_000L
 }
