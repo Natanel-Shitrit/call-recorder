@@ -1,10 +1,7 @@
 package io.github.joroizin.callrecorder.ui
 
 import android.Manifest
-import android.app.Activity
-import android.content.ComponentName
 import android.content.Context
-import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -42,21 +39,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import io.github.joroizin.callrecorder.R
-import io.github.joroizin.callrecorder.service.RecorderAccessibilityService
 
 data class SetupStatus(
-    val microphone: Boolean,
-    val accessibility: Boolean,
     val callDetails: Boolean,
-    val notifications: Boolean,
 ) {
-    /** Enough to record calls at all. */
-    val ready: Boolean get() = microphone && accessibility
-    val complete: Boolean get() = ready && callDetails && notifications
+    val ready: Boolean get() = true
+    val complete: Boolean get() = callDetails
 }
 
 private val CALL_DETAIL_PERMISSIONS = arrayOf(
-    Manifest.permission.READ_PHONE_STATE,
     Manifest.permission.READ_CALL_LOG,
     Manifest.permission.READ_CONTACTS,
 )
@@ -64,25 +55,8 @@ private val CALL_DETAIL_PERMISSIONS = arrayOf(
 fun readSetupStatus(context: Context): SetupStatus {
     fun granted(p: String) = context.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
     return SetupStatus(
-        microphone = granted(Manifest.permission.RECORD_AUDIO),
-        accessibility = isAccessibilityServiceEnabled(context),
         callDetails = CALL_DETAIL_PERMISSIONS.all(::granted),
-        notifications = granted(Manifest.permission.POST_NOTIFICATIONS),
     )
-}
-
-private fun isAccessibilityServiceEnabled(context: Context): Boolean {
-    val me = ComponentName(context, RecorderAccessibilityService::class.java)
-    val enabled = Settings.Secure.getString(
-        context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-    ) ?: return false
-    return enabled.split(':').any { ComponentName.unflattenFromString(it) == me }
-}
-
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
 }
 
 private fun openAppSettings(context: Context) {
@@ -91,10 +65,6 @@ private fun openAppSettings(context: Context) {
     )
 }
 
-/**
- * The setup checklist. With [showCompleted] it lists every item (settings screen); without it,
- * only what still needs attention (home screen).
- */
 @Composable
 fun SetupCard(
     status: SetupStatus,
@@ -106,11 +76,8 @@ fun SetupCard(
     val context = LocalContext.current
     var requestedAt by remember { mutableLongStateOf(0L) }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-        // If Android answered "denied" instantly it never showed a dialog (the user chose
-        // "don't allow" before), so the only way forward is the app's settings page.
         val instantDenial = result.values.any { !it } && SystemClock.elapsedRealtime() - requestedAt < 350
         if (instantDenial) openAppSettings(context)
-        RecorderAccessibilityService.instance?.refreshCallbacks()
         onStatusChanged()
     }
     val request = { permissions: Array<String> ->
@@ -120,70 +87,24 @@ fun SetupCard(
 
     Card(
         modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = if (status.ready) MaterialTheme.colorScheme.surfaceContainerHigh
-            else MaterialTheme.colorScheme.errorContainer
-        ),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text(
-                text = when {
-                    !status.ready -> "Finish setup to start recording"
-                    !status.complete -> "Optional setup"
-                    else -> "Setup complete"
-                },
+                text = if (!status.complete) "Optional setup" else "Setup complete",
                 style = MaterialTheme.typography.titleMedium,
             )
-            if (showCompleted || !status.microphone) {
-                SetupRow(
-                    done = status.microphone,
-                    required = true,
-                    title = "Microphone",
-                    description = "Required. Calls are recorded through the phone's microphone. " +
-                        "Choose “While using the app” — “Only this time” stops working as soon as you leave.",
-                    action = "Allow",
-                    onAction = { request(arrayOf(Manifest.permission.RECORD_AUDIO)) },
-                )
-            }
-            if (showCompleted || !status.accessibility) {
-                SetupRow(
-                    done = status.accessibility,
-                    required = true,
-                    title = "Accessibility service",
-                    description = "Required. Android blocks the microphone during calls for every app " +
-                        "except accessibility services. Find “Call Recorder” in the list and turn it on. " +
-                        "The service is declared without screen access: it cannot read or control anything.",
-                    action = "Open settings",
-                    onAction = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
-                    note = "If the switch is greyed out (“restricted setting”): open App info, tap ⋮ in the " +
-                        "top corner, choose “Allow restricted settings”, then try again.",
-                    secondaryAction = "App info",
-                    onSecondaryAction = { openAppSettings(context) },
-                )
-            }
             if (showCompleted || !status.callDetails) {
                 SetupRow(
                     done = status.callDetails,
-                    required = false,
-                    title = "Call details",
-                    description = "Optional. Phone state, call log and contacts are used to label each " +
-                        "recording with the number, name and direction of the call.",
+                    title = "Caller name & direction",
+                    description = "Optional. Call log and contacts are used to label each recording with the " +
+                        "caller's name, number, and call direction.",
                     action = "Allow",
                     onAction = { request(CALL_DETAIL_PERMISSIONS) },
                 )
             }
-            if (showCompleted || !status.notifications) {
-                SetupRow(
-                    done = status.notifications,
-                    required = false,
-                    title = "Notifications",
-                    description = "Optional. Shows a notification with a stop button while recording, " +
-                        "and warns you if a call could not be recorded.",
-                    action = "Allow",
-                    onAction = { request(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) },
-                )
-            }
-            if (onDismiss != null && status.ready && !status.complete) {
+            if (onDismiss != null && !status.complete) {
                 TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) { Text("Not now") }
             }
         }
@@ -193,31 +114,21 @@ fun SetupCard(
 @Composable
 private fun SetupRow(
     done: Boolean,
-    required: Boolean,
     title: String,
     description: String,
     action: String,
     onAction: () -> Unit,
-    note: String? = null,
-    secondaryAction: String? = null,
-    onSecondaryAction: () -> Unit = {},
 ) {
     Row(verticalAlignment = Alignment.Top) {
         Box(Modifier.padding(top = 2.dp).size(20.dp), contentAlignment = Alignment.Center) {
-            when {
-                done -> Icon(
+            if (done) {
+                Icon(
                     painterResource(R.drawable.ic_check),
                     contentDescription = "Done",
                     tint = MaterialTheme.colorScheme.primary,
                 )
-                required -> Icon(
-                    painterResource(R.drawable.ic_warning),
-                    contentDescription = "Required",
-                    tint = MaterialTheme.colorScheme.error,
-                )
-                else -> Box(
-                    Modifier.size(16.dp).border(2.dp, MaterialTheme.colorScheme.outline, CircleShape)
-                )
+            } else {
+                Box(Modifier.size(16.dp).border(2.dp, MaterialTheme.colorScheme.outline, CircleShape))
             }
         }
         Spacer(Modifier.width(12.dp))
@@ -225,18 +136,8 @@ private fun SetupRow(
             Text(title, style = MaterialTheme.typography.titleSmall)
             Text(description, style = MaterialTheme.typography.bodySmall)
             if (!done) {
-                if (note != null) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(note, style = MaterialTheme.typography.bodySmall)
-                }
                 Spacer(Modifier.height(8.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    FilledTonalButton(onClick = onAction) { Text(action) }
-                    if (secondaryAction != null) {
-                        Spacer(Modifier.width(8.dp))
-                        TextButton(onClick = onSecondaryAction) { Text(secondaryAction) }
-                    }
-                }
+                FilledTonalButton(onClick = onAction) { Text(action) }
             }
         }
     }

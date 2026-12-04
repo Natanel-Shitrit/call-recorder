@@ -25,11 +25,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
@@ -47,7 +44,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,13 +65,8 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.joroizin.callrecorder.R
 import io.github.joroizin.callrecorder.app
-import io.github.joroizin.callrecorder.data.CallKind
 import io.github.joroizin.callrecorder.data.Direction
 import io.github.joroizin.callrecorder.data.Recording
-import io.github.joroizin.callrecorder.data.Source
-import io.github.joroizin.callrecorder.service.ActiveRecording
-import io.github.joroizin.callrecorder.service.Notifications
-import io.github.joroizin.callrecorder.service.RecorderAccessibilityService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -91,7 +82,6 @@ fun RecordingsScreen(status: SetupStatus, onStatusChanged: () -> Unit, onOpenSet
     val scope = rememberCoroutineScope()
     val recordings by app.store.recordings.collectAsStateWithLifecycle()
     val settings by app.settings.flow.collectAsStateWithLifecycle()
-    val active by RecorderAccessibilityService.active.collectAsStateWithLifecycle()
 
     var query by rememberSaveable { mutableStateOf("") }
     var searching by rememberSaveable { mutableStateOf(false) }
@@ -101,7 +91,6 @@ fun RecordingsScreen(status: SetupStatus, onStatusChanged: () -> Unit, onOpenSet
 
     val player = remember { PlayerController() }
     DisposableEffect(Unit) { onDispose { player.release() } }
-    // A recording can disappear underneath the player when its retention period runs out.
     LaunchedEffect(recordings) {
         val playing = player.currentId
         if (playing != null && recordings.none { it.id == playing }) player.release()
@@ -161,7 +150,7 @@ fun RecordingsScreen(status: SetupStatus, onStatusChanged: () -> Unit, onOpenSet
                             modifier = Modifier.fillMaxWidth().focusRequester(focus),
                         )
                     } else {
-                        Text("Call Recorder")
+                        Text("Call Notes")
                     }
                 },
                 actions = {
@@ -184,12 +173,7 @@ fun RecordingsScreen(status: SetupStatus, onStatusChanged: () -> Unit, onOpenSet
         },
     ) { padding ->
         LazyColumn(contentPadding = padding, modifier = Modifier.fillMaxSize()) {
-            active?.let { recording ->
-                item(key = "active") {
-                    ActiveBanner(recording, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-                }
-            }
-            if (!status.ready || (!status.complete && !settings.hideSetupHints)) {
+            if (!status.complete && !settings.hideSetupHints) {
                 item(key = "setup") {
                     SetupCard(
                         status = status,
@@ -203,13 +187,8 @@ fun RecordingsScreen(status: SetupStatus, onStatusChanged: () -> Unit, onOpenSet
             if (filtered.isEmpty()) {
                 item(key = "empty") {
                     EmptyState(
-                        when {
-                            recordings.isNotEmpty() -> "No recordings match “${query.trim()}”."
-                            !status.ready -> "Recordings will appear here once setup is finished."
-                            !settings.recordPhoneCalls && !settings.recordVoipCalls ->
-                                "Automatic recording is turned off in settings."
-                            else -> "Ready. Your next call will be recorded automatically and appear here."
-                        }
+                        if (recordings.isNotEmpty()) "No recordings match “${query.trim()}”."
+                        else "No call recordings yet."
                     )
                 }
             }
@@ -261,37 +240,6 @@ fun RecordingsScreen(status: SetupStatus, onStatusChanged: () -> Unit, onOpenSet
 }
 
 @Composable
-private fun ActiveBanner(recording: ActiveRecording, modifier: Modifier = Modifier) {
-    var elapsed by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(recording) {
-        while (true) {
-            elapsed = System.currentTimeMillis() - recording.startedAt
-            delay(500)
-        }
-    }
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
-    ) {
-        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(12.dp).clip(CircleShape).background(MaterialTheme.colorScheme.error))
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    if (recording.kind == CallKind.VOIP) "Recording internet call" else "Recording call",
-                    style = MaterialTheme.typography.titleMedium,
-                )
-                Text(
-                    formatDuration(elapsed) + "  ·  " + Notifications.qualityLabel(recording.highQuality),
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            }
-            FilledTonalButton(onClick = { RecorderAccessibilityService.instance?.stopByUser() }) { Text("Stop") }
-        }
-    }
-}
-
-@Composable
 private fun EmptyState(text: String) {
     Text(
         text = text,
@@ -314,7 +262,6 @@ private fun RecordingRow(
     onDelete: () -> Unit,
 ) {
     val context = LocalContext.current
-    val silent = recording.silencedPercent >= 50
     Column(
         Modifier
             .fillMaxWidth()
@@ -350,35 +297,15 @@ private fun RecordingRow(
             supportingContent = {
                 val time = DateFormat.getTimeFormat(context).format(Date(recording.startedAt))
                 val number = recording.number?.takeIf { recording.name != null }
-                // Marks recordings taken from the call audio itself rather than the microphone.
-                val direct = "High quality".takeIf { recording.source == Source.DIRECT }
                 Text(
-                    listOfNotNull(time, formatDuration(recording.durationMs), direct, number).joinToString("  ·  "),
+                    listOfNotNull(time, formatDuration(recording.durationMs), number).joinToString("  ·  "),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
             },
-            trailingContent = {
-                if (silent) {
-                    Icon(
-                        painterResource(R.drawable.ic_warning),
-                        contentDescription = "Recording is silent",
-                        tint = MaterialTheme.colorScheme.error,
-                    )
-                }
-            },
         )
         AnimatedVisibility(visible = expanded) {
             Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
-                if (silent) {
-                    Text(
-                        "Android silenced the microphone for ${recording.silencedPercent}% of this call, " +
-                            "so there may be nothing to hear.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.padding(bottom = 8.dp),
-                    )
-                }
                 PlayerBar(recording, player, file)
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     TextButton(onClick = onShare) {
