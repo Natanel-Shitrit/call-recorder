@@ -1,44 +1,27 @@
-# Security policy
+# Security Policy
 
-Call Recorder handles sensitive data: recordings of phone calls, phone numbers and contact names.
-Reports of security and privacy problems are taken seriously.
+Recall handles sensitive personal data: native call recordings, caller names/numbers, and (with local AI) call transcripts and summaries. Reports of security and privacy issues are taken seriously.
 
 ## Supported versions
 
-Only the latest release and the `main` branch receive fixes.
+Only the `main` branch and latest release receive fixes.
 
 ## Reporting a vulnerability
 
 **Please do not open a public issue for a security or privacy problem.**
 
-Report it privately through GitHub: go to the repository's
-[Security tab](https://github.com/joroizin/call-recorder/security) and choose
-**Report a vulnerability**. This opens a private advisory that only the maintainer can see.
+Report it privately via the repository's [Security Advisories](https://github.com/Natanel-Shitrit/call-recorder/security/advisories) page. Include:
 
-Please include:
+- what the problem is and its impact,
+- reproduction steps or proof of concept,
+- app version, device model, and Android / GrapheneOS version.
 
-- what the problem is and what an attacker could do with it,
-- steps to reproduce it, or a proof of concept,
-- the app version, phone model and Android version.
+Never include real call recordings, transcripts, or personal phone numbers in a report.
 
-Do not include real call recordings or other people's personal data in a report.
+## In-scope security & privacy guarantees
 
-This project is maintained by one person in their spare time. You can expect an acknowledgement
-within about a week, and an honest assessment after that. If the report is confirmed, a fix will
-be released and you will be credited in the release notes unless you prefer otherwise.
-
-## What counts
-
-Examples of problems that are in scope:
-
-- another app or a person with brief physical access reading or exporting recordings, call
-  details or the diagnostic log;
-- the accessibility service being able to observe or act on more than documented;
-- the high-quality capture service, which runs as the adb shell user through Shizuku, doing anything
-  other than reading call audio during a call, or being usable by another app;
-- any path by which data leaves the device without the user explicitly sharing it;
-- phone numbers or names ending up in the diagnostic log or in logcat.
-
-Out of scope: attacks that need a rooted or already-compromised phone, and the fact that the app
-records calls at all, which is its purpose. The legal responsibilities of the person recording
-are covered in the [README](README.md).
+- Any path by which audio, transcripts, summaries, or metadata could leave the device without explicit user action (Recall must never declare `android.permission.INTERNET`).
+- Unauthorized file access outside the user-granted SAF tree (`Recordings/CallRecordings`) or GrapheneOS Storage Scopes.
+- Phone numbers, contact names, or call contents leaking into `DiagLog` or Android `logcat`.
+- Unsafe handling of untrusted audio files or locally imported AI model files (path traversal, crashes, memory corruption).
+- Backups or exported components exposing private app data (`allowBackup="false"` must remain enforced).

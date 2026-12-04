@@ -1,6 +1,6 @@
-# AGENTS.md — Handoff, Architecture & Roadmap
+# AGENTS.md — Handoff, Architecture, Lessons Learned & Roadmap
 
-This repository (`Natanel-Shitrit/call-recorder`) is a fork of [`joroizin/call-recorder`](https://github.com/joroizin/call-recorder) transformed into **Recall**: a privacy-first, 100% offline Android companion app for **GrapheneOS's native Dialer call recorder** with on-device AI transcription, summarization, and natural-language Smart Search.
+This repository (`Natanel-Shitrit/call-recorder`) is a fork of [`joroizin/call-recorder`](https://github.com/joroizin/call-recorder) transformed into **Recall**: a privacy-first, **100% offline** Android companion app for **GrapheneOS's native Dialer call recorder** (`Recordings/CallRecordings`), with on-device AI transcription, summarization, and natural-language Smart Search.
 
 ---
 
@@ -8,73 +8,62 @@ This repository (`Natanel-Shitrit/call-recorder`) is a fork of [`joroizin/call-r
 
 Preserve these invariants unless the user explicitly asks to change them:
 
-1. **No `android.permission.INTERNET`** in `app/src/main/AndroidManifest.xml`. All audio decoding, Whisper transcription, LLM summarization, and semantic search run strictly on-device with locally imported model files.
-2. **No recording / microphone / accessibility / Shizuku permissions.** GrapheneOS's native Dialer handles recording; this app is read/playback/AI-notes only (unless the user later opts into an optional VoIP-only recorder).
+1. **No `android.permission.INTERNET`** in `app/src/main/AndroidManifest.xml`. Audio decoding, Whisper transcription, LLM summarization, and semantic search run strictly on-device with locally imported model files.
+2. **No recording / microphone / accessibility / Shizuku permissions.** GrapheneOS's native Dialer handles recording; Recall is read/playback/inspection/AI-notes only (unless the user explicitly opts into a separate VoIP-only flavor later).
 3. **GrapheneOS-friendly storage access.** Primary access is via SAF (`ACTION_OPEN_DOCUMENT_TREE` persisted URI for `Recordings/CallRecordings`) with an optional `MediaStore` fallback (`READ_MEDIA_AUDIO` / GrapheneOS Storage Scopes). Never require `MANAGE_EXTERNAL_STORAGE`.
-4. **No Google Play Services / AICore dependency.** Everything runs via standard Android APIs + open-source native libraries (`com.llamatik:core-android`).
-5. **Single native AI model in RAM at a time.** `LlamatikAiEngine` serializes `WhisperBridge` and `LlamaBridge` behind a single `Mutex` and releases one model before loading another so phones don't OOM.
+4. **No Google Play Services / AICore dependency.** Everything runs via standard Android APIs + open-source native libraries.
+5. **Single native AI model in RAM at a time** (in PR #3). `LlamatikAiEngine` serializes `WhisperBridge` and `LlamaBridge` behind a single `Mutex` and releases one model before loading another so phones do not OOM.
+6. **Zero PII in logs.** `DiagLog` and `logcat` must only record technical events (sync counts, audio/AI stages), never phone numbers, contact names, transcripts, or summaries.
 
 ---
 
-## 2. Summary of Changes Made in This Fork
+## 2. Current Branch & PR Status
 
-### Removed (Upstream Recording Engine)
-- Deleted `app/src/main/java/io/github/joroizin/callrecorder/audio/` (`CallRecorder`, `DirectMixer`, `DirectRecorder`, `GainProcessor`, `M4aWriter`) and unit tests (`DirectMixerTest`, `GainProcessorTest`, `RetentionTest`).
-- Deleted `app/src/main/java/io/github/joroizin/callrecorder/shell/` (`CaptureStream`, `PlaybackCapture`, `ShellCaptureService`), `app/src/debug/.../CaptureProbe.kt`, and `app/src/main/aidl/`.
-- Deleted `service/RecorderAccessibilityService.kt`, `service/ShizukuAccess.kt`, `service/Notifications.kt`, `ui/HighQuality.kt`, `res/xml/accessibility_service.xml`, `ic_mic.xml`, `ic_stop.xml`.
-- Removed `shizuku-api` / `shizuku-provider` dependencies and `aidl = true` from `gradle/libs.versions.toml` and `app/build.gradle.kts`.
-- Stripped `RECORD_AUDIO`, `BIND_ACCESSIBILITY_SERVICE`, `FOREGROUND_SERVICE*`, `WAKE_LOCK`, `READ_PHONE_STATE`, and Shizuku permissions from `AndroidManifest.xml`.
+### Merged into `main`
+- **PR #1 (`feat/remove-recorder`)**: Removed upstream `audio/`, `shell/`, `aidl/`, `RecorderAccessibilityService`, `ShizukuAccess`, `Notifications`, `HighQuality`, `CaptureProbe`, Shizuku dependencies, and all recording/microphone/accessibility permissions.
+- **PR #2 (`feat/grapheneos-call-recordings`)**: Added `CallRecordingsScanner` (SAF + MediaStore/Storage Scopes), `FilenameParser` + `FilenameParserTest`, expanded `CallInfoResolver`, incremental URI `RecordingStore`, and `PlayerController` with `content://` URI playback, `playFrom(...)`, and `1x / 1.25x / 1.5x / 2x` speed control.
+- **PR #5 (`feat/recall-branding-and-icon`)**: Renamed app to **Recall** and added the custom **Recall Search Ring** Adaptive Icon (`ic_launcher_background.xml`, `ic_launcher_foreground.xml`, `ic_launcher_monochrome.xml`).
+- **PR #6 (`feat/recording-metadata`)**: Added `RecordingMetadata.kt` (`RecordingMetadataReader` + `RecordingMetadataFormatter`), `RecordingMetadataTest.kt`, `ic_info.xml`, and the animated Material 3 `RecordingMetadataSheet` (`ModalBottomSheet`) behind each recording's **Info** button.
 
-### Added / Refactored
-
-#### Data & GrapheneOS Sync (`app/src/main/java/io/github/joroizin/callrecorder/data/` & `service/`)
-- **`CallRecordingsScanner.kt`**: Discovers audio files from GrapheneOS's `Recordings/CallRecordings` via:
-  1. Persisted SAF tree URI (`DocumentsContract.buildChildDocumentsUriUsingTree`, recursive up to depth 2), pre-hinted to `primary:Recordings/CallRecordings`.
-  2. Optional MediaStore fallback (`RELATIVE_PATH LIKE 'Recordings/CallRecordings%' OR 'Recordings/Call Recordings%'`).
-  - Probes duration via `MediaMetadataRetriever` when missing and enriches each entry with `CallInfoResolver`.
-- **`FilenameParser.kt`**: Heuristic parser for GrapheneOS / AOSP Dialer / Pixel recording filenames (timestamps, phone numbers, contact name hints, optional incoming/outgoing tokens, audio extension/MIME filtering).
-- **`service/CallInfoResolver.kt`**: Reused & expanded to cross-reference recording timestamps against `CallLog` (to fill in incoming/outgoing direction + number) and exposed `contactName(context, number)` directly for filename-parsed numbers.
-- **`RecordingStore.kt`**: SQLite store (`call_notes.db`) with:
-  - `recordings` table: `uri` (unique), `file_name`, `mime_type`, `started_at`, `duration_ms`, `direction`, `number`, `name`, `size_bytes`, `last_modified`, `ai_status`, `ai_error`, `language`, `transcript`, `segments_json`, `summary`, `key_points`.
-  - `transcript_chunks` table: `recording_id`, `chunk_index`, `start_ms`, `end_ms`, `text`, `embedding` (L2-normalized IEEE-754 little-endian `FloatArray` BLOB).
-  - `recordings_fts` FTS5 virtual table (with graceful fallback).
-  - `syncDiscovered(...)` performs incremental sync without wiping existing AI transcripts/summaries on unchanged files, and removes rows whose source file disappeared.
-  - Pure-Kotlin `SegmentJson` and `VectorCodec` helpers.
-- **`SettingsStore.kt`**: Stores SAF tree URI + display label, `useMediaStoreScan`, local model file paths & names (`whisper`, `llm`, `embed`), `TranscriptionLanguage` (`AUTO`, `ENGLISH`, `HEBREW`, `SPANISH`, `FRENCH`, `GERMAN`, `ARABIC`, `RUSSIAN`), `autoProcessNewCalls`, and `hideSetupHints`.
-
-#### On-Device AI Pipeline (`app/src/main/java/io/github/joroizin/callrecorder/ai/`)
-- **`AudioWavDecoder.kt`**: Decodes any Android-supported audio URI (`.m4a`, `.ogg`, `.opus`, `.amr`, `.wav`, `.mp3`, `.3gp`) via `MediaExtractor` + `MediaCodec` and uses pure-Kotlin `PcmResampler` (stereo→mono downmix, linear resample to 16 kHz PCM16, 44-byte RIFF/WAVE header) to produce temporary WAV input for Whisper.
-- **`ModelManager.kt`**: Copies user-selected local model files via `ACTION_OPEN_DOCUMENT` into `filesDir/models/<slot>_<name>` so native C++ engines can `mmap` them directly, replacing old files in the same slot.
-- **`TranscriptChunker.kt`**:
-  - `WhisperOutputParser`: parses JSON from `WhisperBridge.transcribeWavSegments` (`{"language":"...","segments":[{"text":"...","t0":0,"t1":1200,"speaker_turn_next":false}]}`).
-  - `TranscriptChunker`: splits timestamped segments into overlapping retrieval chunks (`~420` chars, 1-segment overlap) preserving `startMs`/`endMs`.
-- **`SummaryParser.kt`**: Builds multilingual summarization prompts (instructing the LLM to reply in the **same language** as the call with `SUMMARY:` + `KEY_POINTS:`), truncates very long transcripts head+tail (`prepareContext`), strips `<think>...</think>` blocks, and parses output with graceful fallbacks.
-- **`LocalAiEngine.kt`**: Defines `AiEngine` interface + `LlamatikAiEngine` wrapping `com.llamatik:core-android:2.5.2` (`WhisperBridge` + `LlamaBridge`). Supports transcription, summarization, batch/query embeddings, and LLM keyword expansion.
-- **`SmartSearchEngine.kt`**: Hybrid natural-language search combining:
-  - Unicode-aware lexical scoring across caller name/number, summary, key points, and timestamped chunks (with English + Hebrew stop-word filtering and lightweight prefix stemming).
-  - Semantic cosine similarity over stored chunk embeddings when an embedding model is configured.
-  - Reciprocal Rank Fusion (RRF) returning `SearchHit(recording, score, reason, snippet, matchedTimestampMs)`. Always attaches `matchedTimestampMs` whenever a transcript chunk matches.
-- **`CallProcessingCoordinator.kt`**: Serialized background queue (`Channel` + `Dispatchers.IO`) coordinating folder sync, Whisper → LLM → Chunk/Embed processing, `StateFlow<ProcessingUiState>`, and two-stage `smartSearch(...)`.
-
-#### UI (`app/src/main/java/io/github/joroizin/callrecorder/ui/`)
-- **`Setup.kt`**: GrapheneOS setup checklist (SAF folder picker + Storage Scopes option, optional Call Log/Contacts enrichment, optional AI models link).
-- **`PlayerController.kt`**: Plays `content://` URIs via `MediaPlayer`, supports `playFrom(context, id, uri, seekMs)` and playback speed cycling (`1x / 1.25x / 1.5x / 2x`).
-- **`RecordingsScreen.kt`**:
-  - Top bar with Sync, Smart Search (two-stage: instant lexical + 350 ms debounced semantic/AI search), and Settings.
-  - Live AI processing banner.
-  - Smart Search result cards with match badges (`Semantic match`, `Transcript`, `Summary`, `Caller`), snippets, and clickable `Play MM:SS` jump chips.
-  - Day-grouped recording rows showing inline summary previews, detected language code, expandable player bar, AI Notes card (summary + key points + tap-to-seek interactive transcript highlighting the currently spoken segment), Copy Notes (Markdown), Share, Save Copy, and Delete (delete file vs. remove note only).
-- **`SettingsScreen.kt`**: GrapheneOS folder picker & scan button, 3 offline model import slots (Whisper, LLM, Embeddings) with file sizes & recommended model names, language selector, auto-process toggle, "Process all unprocessed calls" button, Setup card, updated Privacy section, and Diagnostic log.
-- **Branding & Adaptive Icon**: App renamed to **Recall** with a custom **Recall Search Ring** Adaptive Icon (`ic_launcher_background.xml`, `ic_launcher_foreground.xml`, `ic_launcher_monochrome.xml` for Material You themed icons).
-
-### Unit Tests Added (`app/src/test/java/io/github/joroizin/callrecorder/`)
-- `data/FilenameParserTest.kt`
-- `ai/AiPipelineParsersTest.kt`
-- `ai/SmartSearchEngineTest.kt`
+### Open PRs
+- **PR #3 (`feat/local-ai-smart-search`)**: Full on-device AI stack (`com.llamatik:core-android:2.5.2`, `AudioWavDecoder`, `ModelManager`, `TranscriptChunker`, `SummaryParser`, `LocalAiEngine`, `SmartSearchEngine`, `CallProcessingCoordinator`, SQLite chunks/FTS5, AI Notes UI + tap-to-seek transcript + Smart Search cards, `AiPipelineParsersTest`, `SmartSearchEngineTest`).
+  - *Note for next agent:* When merging or updating PR #3, merge `main` into `feat/local-ai-smart-search` so PR #6's **Info** button and animated `RecordingMetadataSheet` carry forward cleanly into the AI `RecordingsScreen.kt`.
 
 ---
 
-## 3. Build & Test Notes
+## 3. What We Learned About This App (For Next Agents)
+
+### Codebase Philosophy & Architecture
+- **Intentionally ultra-lean:** There is no Hilt/Dagger, no Room, no Jetpack Navigation library, and no ViewModel layer. `App` owns singletons (`SettingsStore`, `RecordingStore`, and in PR #3 `ModelManager` + `CallProcessingCoordinator`), exposing `StateFlow`s consumed directly in Compose via `collectAsStateWithLifecycle()`. Follow this lightweight pattern instead of introducing heavy DI/ORM frameworks unnecessarily.
+- **Plain SQLite (`SQLiteOpenHelper`):** `RecordingStore` uses `call_notes.db` with explicit transactions and calls `reload()` to publish immutable `List<Recording>` snapshots. Keep schema migrations backwards-safe and preserve existing AI columns during `syncDiscovered(...)` whenever `lastModified` and `sizeBytes` have not changed.
+- **Pure-Kotlin separation for testability:** Put parsing, resampling, formatting, chunking, and search ranking into pure-Kotlin objects (`FilenameParser`, `RecordingMetadataFormatter`, `PcmResampler`, `WhisperOutputParser`, `TranscriptChunker`, `SummaryParser`, `SmartSearchEngine`) with zero Android framework calls so they run fast under `./gradlew :app:testDebugUnitTest`.
+
+### GrapheneOS & Android Storage Quirks
+- **Prefer `DocumentsContract` over `DocumentFile`:** `CallRecordingsScanner` queries `DocumentsContract.buildChildDocumentsUriUsingTree(...)` in a single ContentResolver cursor (fetching ID, display name, MIME, size, lastModified together). Avoid pulling in `androidx.documentfile` (`DocumentFile.listFiles()` triggers N separate IPC queries per file).
+- **GrapheneOS `CallRecordings` paths & naming:** Native Dialer files live under `Recordings/CallRecordings` (occasionally `Recordings/Call Recordings`). Historical GrapheneOS filenames omit incoming/outgoing direction, so `CallInfoResolver` matches recordings against `CallLog` using a window of **120 s before** to **15 s after** (incoming call log timestamps reflect ring start, not call answer / recording start).
+- **Audio metadata probing (`RecordingMetadataReader`):** `MediaMetadataRetriever` frequently omits bitrate and channel count on OGG/Opus files. Combine `MediaMetadataRetriever` with `MediaExtractor` audio track `MediaFormat` (`KEY_MIME`, `KEY_SAMPLE_RATE`, `KEY_CHANNEL_COUNT`, `KEY_BIT_RATE`, `KEY_DURATION`) and fall back to `(sizeBytes * 8_000L) / durationMs` for average bitrate when the container omits it.
+- **Keep `MediaMetadataRetriever` / `MediaExtractor` / file copies off the main thread:** Always run inside `withContext(Dispatchers.IO)` and always release native resources in `finally` blocks.
+
+### UI & Design Preferences Learned From the User
+- **Visual over tabular:** The user strongly prefers modern, scannable Material 3 visuals (e.g., `ModalBottomSheet` with drag handle, hero header + pill badges, 2×2 tonal stat cards, staggered spring/fade entrance animations, `AnimatedContent` crossfades) over plain key-value property lists or bare `AlertDialog`s.
+- **Zero clutter or redundant fields:** Do not display raw Android `content://` URIs in user-facing UI, and do not repeat fields already visible on the parent list item (such as phone numbers).
+- **Adaptive Icon safe zone:** Keep all foreground vector artwork within ~`0.82` scale centered at `(54, 54)` on the `108×108` Adaptive Icon canvas so neither Circle nor Squircle launcher masks clip outer strokes/sparkles. Always maintain a matching `ic_launcher_monochrome.xml` for GrapheneOS / Pixel themed icons, and use two half-arcs (`A20.5,20.5 0 1,0 ... A20.5,20.5 0 1,0 ...`) instead of a near-360° arc for full circles in Android `VectorDrawable`.
+
+### On-Device AI & Llamatik Lessons (PR #3)
+- **Single-dependency AI stack:** `com.llamatik:core-android:2.5.2` (MIT, Maven Central) compiles against Kotlin `2.4.x` and ships `libwhisper.so`, `libllama.so`, and `libllama_jni.so` together — giving Whisper STT, GGUF LLM generation, and GGUF embeddings with zero Play Services and zero NDK build setup.
+- **APK size & ABIs:** `libllama_jni.so` is ~40 MB per ABI. PR #3 filters to `arm64-v8a` + `x86_64` (~138 MB debug APK); for Pixel/GrapheneOS release builds, shipping an `arm64-v8a`-only build or ABI splits cuts APK size roughly in half.
+- **Whisper audio input format:** `WhisperBridge.transcribeWavSegments` strictly requires a **16 kHz mono 16-bit PCM WAV** file and returns JSON (`{"language":"...","segments":[{"text":"...","t0":0,"t1":1200,"speaker_turn_next":false}]}`). `AudioWavDecoder` decodes any Android audio format via `MediaExtractor` + `MediaCodec` + `PcmResampler`, then deletes the temp WAV in `finally`.
+- **Smart Search timestamp attachment:** In `SmartSearchEngine.scoreLexical`, always set `matchedTimestampMs` whenever a transcript chunk matches the query — even if the summary field scored higher overall — so the clickable `Play MM:SS` jump chip is never dropped.
+- **JVM unit test gotcha:** `app/build.gradle.kts` enables `unitTests.isReturnDefaultValues = true`, which silently stubs Android's `org.json.*` on the JVM. Any branch parsing JSON in JVM unit tests must keep `testImplementation(libs.org.json)`.
+- **ProGuard / R8:** Keep `com.llamatik.core.platform.**` (classes and interfaces like `GenStream`) in `app/proguard-rules.pro` so JNI lookups from C++ do not break in release builds.
+
+### Git & Workflow Lessons
+- **Never delete a stacked PR's base branch before retargeting child PRs:** Deleting a merged PR's branch on GitHub while another open PR targets it will cause GitHub to auto-close the child PR. Always run `gh pr edit <child> --base main` first.
+- **Separate project vs. local environment docs:** Track project docs in `AGENTS.md`; keep VM/machine-specific notes strictly in git-ignored `AGENTS.local.md` (excluded via `.gitignore` and `.git/info/exclude`).
+
+---
+
+## 4. Build & Test Notes
 
 - **Prerequisites:** JDK 21 and an Android SDK with API 37 platform + Build-Tools 36/37 (configured via `ANDROID_HOME` or git-ignored `local.properties`).
   *(If present on the current machine, also read git-ignored `AGENTS.local.md` for local VM/toolchain details.)*
@@ -83,60 +72,49 @@ Preserve these invariants unless the user explicitly asks to change them:
   ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
   ```
 - **Output APK:** `app/build/outputs/apk/debug/app-debug.apk`.
-- **ProGuard / R8:** `app/proguard-rules.pro` keeps `com.llamatik.core.platform.**` so JNI bridges and callbacks aren't stripped in release builds.
-- **Test dependencies:** `testImplementation(libs.org.json)` is included because Android's JVM unit-test stub returns defaults for `org.json.*`.
 
 ---
 
-## 4. Known Gotchas & Near-Term Polish for Next Agents
+## 5. Known Gotchas & Near-Term Polish
 
-1. **Verify real GrapheneOS filename samples:** `FilenameParser.kt` covers the common AOSP/GrapheneOS patterns (`YYYYMMDD_HHMMSS_<number>`, `Call recording ...`, etc.), but once the user provides 1–2 real filenames from their device's `Recordings/CallRecordings`, add exact regression tests to `FilenameParserTest.kt`.
-2. **APK size (`arm64-v8a` split):** `app/build.gradle.kts` currently sets `abiFilters += listOf("arm64-v8a", "x86_64")` (~138 MB debug APK because `libllama_jni.so` is ~40 MB per ABI). For Pixel/GrapheneOS release builds, splitting by ABI (`splits { abi { ... } }`) or shipping `arm64-v8a`-only cuts APK size roughly in half.
-3. **Background survival for long calls:** `CallProcessingCoordinator` currently runs on an in-process `CoroutineScope(SupervisorJob() + Dispatchers.IO)`. If the OS kills the backgrounded app mid-transcription of a 30-minute call, migrating the queue to **AndroidX `WorkManager`** (with optional *charging-only* / *battery-not-low* constraints + foreground notification) will make long-call processing rock-solid.
-4. **Update `README.md`:** `README.md` still describes the upstream recording app (`joroizin/call-recorder`); rewrite it once the user finalizes v1 features and app branding.
-5. **Re-indexing chunks when an embedding model is added later:** Currently `enqueueAllUnprocessed()` queues calls missing transcripts or summaries; add a check for calls that have a transcript (`transcript != null`) but no stored embeddings (`chunk.embedding == null`) when `settings.hasEmbedModel` becomes true, plus a "Re-index Smart Search" button in Settings.
-6. **Hardware acceleration (GPU / Vulkan / NPU):** `LlamatikAiEngine` currently runs `LlamaBridge` with `gpuLayers = 0` (CPU-only, safest default across devices). Expose an optional setting for `gpuLayers` / thread count if testing on Pixel Tensor/Adreno devices shows speedups.
+1. **Verify real GrapheneOS filename samples:** Once real (redacted) filenames from the user's GrapheneOS device are confirmed, add exact regression cases to `FilenameParserTest.kt`.
+2. **Sync PR #3 with `main`:** Merge `main` into `feat/local-ai-smart-search` to carry over PR #6's animated `RecordingMetadataSheet` before merging PR #3.
+3. **Background survival for long calls (PR #3):** Migrate `CallProcessingCoordinator`'s in-process coroutine queue to AndroidX `WorkManager` with optional *charging-only* / *battery-not-low* constraints + progress notification so long transcriptions survive app backgrounding.
+4. **Re-indexing when an embedding model is added later (PR #3):** Extend `enqueueAllUnprocessed()` to also detect already-transcribed calls whose chunks lack embeddings (`embedding == null`) and add a "Re-index Smart Search" action in Settings.
+5. **Hardware acceleration tuning (PR #3):** Expose optional settings for `LlamaBridge` `gpuLayers` and CPU thread count once benchmarked on target Pixel hardware.
 
 ---
 
-## 5. Ideas & Roadmap for Next Agents
-
-These features were proposed and fit naturally onto the current architecture:
+## 6. Ideas & Roadmap for Next Agents
 
 ### High-Value Next Features
 1. **Speaker Separation / Diarization ("You" vs. "Caller")**
-   - *Where:* `WhisperOutputParser.kt`, `LocalAiEngine.kt`, `RecordingStore.kt` (`TranscriptSegment`), `RecordingsScreen.kt`.
-   - *How:*
-     - `WhisperBridge.transcribeWavSegments(..., diarize = true)` already exposes `speaker_turn_next` for tinydiarize (`*-tdrz`) Whisper models!
-     - If a recording is stereo (left = mic, right = remote), `AudioWavDecoder` can detect channel energy per segment for free speaker attribution without extra models.
-     - Render transcripts in `RecordingsScreen` as alternating chat-style bubbles ("Speaker 1" / "Speaker 2" or "You" / caller name).
+   - `WhisperBridge.transcribeWavSegments(..., diarize = true)` already outputs `speaker_turn_next` for tinydiarize (`*-tdrz`) models.
+   - For stereo recordings, comparing left/right channel RMS per segment gives free speaker attribution.
+   - Render transcripts as alternating chat bubbles in `RecordingsScreen`.
 
 2. **"Ask My Calls" (Local RAG Q&A across call history)**
-   - *Where:* `SmartSearchEngine.kt`, `LocalAiEngine.kt`, `CallProcessingCoordinator.kt`, `RecordingsScreen.kt`.
-   - *How:* Take the top 5–8 `SearchHit` chunks from `SmartSearchEngine`, feed them as `contextBlock` into `LlamaBridge.generateWithContext(...)` with an explicit citation prompt (`[Call #id @ MM:SS]`), and display a synthesized natural-language answer above the search results with clickable timestamp links (e.g., *"What did the plumber quote me last week?"*).
+   - Feed top 5–8 `SearchHit` chunks from `SmartSearchEngine` into `LlamaBridge.generateWithContext(...)` with explicit `[Call #id @ MM:SS]` citations, showing a synthesized answer above search results with clickable timestamp jumps.
 
 3. **Structured Action Item & Entity Extraction**
-   - *Where:* `SummaryParser.kt`, `RecordingStore.kt`, `RecordingsScreen.kt`.
-   - *How:* Extend the LLM prompt (or use `LlamaBridge.generateJsonWithContext`) to extract structured dates/appointments, phone numbers, addresses, prices, and follow-up tasks. Render 1-tap action chips in `AiNotesCard`: **Add to Calendar** (`Intent.ACTION_INSERT` on `CalendarContract.Events`), **Copy number/address**, or **Open in Maps** (`geo:` intent).
+   - Extract dates/appointments, addresses, prices, and follow-ups via `LlamaBridge.generateJsonWithContext`, rendered as 1-tap action chips (**Add to Calendar**, **Copy**, **Open in Maps**).
 
 4. **Auto-Tagging, Smart Categories & Favorites**
-   - *Where:* `RecordingStore.kt` (`tags`, `starred`), `SummaryParser.kt`, `RecordingsScreen.kt`.
-   - *How:* Have the local LLM assign 1–3 concise tags (`Work`, `Medical`, `Finance`, `Delivery`, `Family`, `Important`), allow manual editing/starring, and add horizontally scrollable filter chips at the top of `RecordingsScreen`.
+   - Assign 1–3 concise tags (`Work`, `Medical`, `Finance`, `Delivery`, `Family`, `Important`), allow starring/pinning calls, and add filter chips at the top of `RecordingsScreen`.
 
 5. **Contact History Timeline & Pre-Call "Catch-Up" Brief**
-   - *Where:* New `ContactDetailScreen.kt` + `MainActivity.kt`.
-   - *How:* Tapping a contact's avatar/name opens all calls with that person in chronological order, plus an on-demand local LLM "Catch-Up Brief" merging the summaries of the last 3–5 calls before calling them back.
+   - Tapping a contact opens their chronological call timeline plus an on-demand local LLM brief summarizing the last 3–5 calls before calling back.
 
 ### Quality-of-Life & Privacy Enhancements
 6. **Upgraded Audio Player (`PlayerController.kt` + `RecordingsScreen.kt`)**
-   - Add `±10s` skip buttons, a lightweight amplitude waveform bar computed while decoding/probing, and optional silence skipping.
+   - Add `±10s` skip buttons, lightweight amplitude waveform scrubber, and optional skip-silence.
 
 7. **Markdown Export & "Keep Notes, Purge Audio"**
    - Export call metadata + summary + key points + timestamped transcript to `.md` via `CreateDocument("text/markdown")` (great for Obsidian / Logseq / Nextcloud Notes).
-   - Add an option so when an audio file is deleted from `Recordings/CallRecordings` to save phone storage, `RecordingStore.syncDiscovered` can archive the text notes/summary/transcript instead of deleting the DB row.
+   - Optionally archive text notes when the underlying audio file is deleted from `Recordings/CallRecordings` to save phone storage.
 
 8. **Encrypted Local Database (Optional)**
-   - Wrap `call_notes.db` with SQLCipher + Android Keystore-backed key if the user wants transcripts/summaries encrypted independently of OS FBE.
+   - Wrap `call_notes.db` with SQLCipher + Android Keystore-backed key if transcripts/summaries should be encrypted independently of OS file-based encryption.
 
-9. **Optional VoIP-Only Recording Mode (Only If Requested Later)**
-   - GrapheneOS's native Dialer covers cellular calls only; if the user later wants WhatsApp/Signal/Telegram recording, the removed Shizuku/accessibility capture path can be referenced from git history (`upstream/main`) behind an opt-in build flavor so the default GrapheneOS APK stays completely permission-minimal.
+9. **Optional VoIP-Only Recording Flavor (Only If Requested Later)**
+   - Keep the default GrapheneOS APK permission-minimal; if VoIP recording is ever wanted later, isolate it in a separate opt-in build flavor referencing `upstream/main`.
