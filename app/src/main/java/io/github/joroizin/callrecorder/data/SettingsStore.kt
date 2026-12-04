@@ -12,6 +12,8 @@ data class AppSettings(
     val useMediaStoreScan: Boolean = true,
     /** The user chose "Not now" for the optional setup items on the home screen. */
     val hideSetupHints: Boolean = false,
+    /** Use wallpaper Material You dynamic colors instead of Recall's default teal theme. */
+    val useDynamicColor: Boolean = false,
 )
 
 class SettingsStore(context: Context) {
@@ -26,6 +28,7 @@ class SettingsStore(context: Context) {
             folderDisplayName = prefs.getString("folderDisplayName", d.folderDisplayName),
             useMediaStoreScan = prefs.getBoolean("useMediaStoreScan", d.useMediaStoreScan),
             hideSetupHints = prefs.getBoolean("hideSetupHints", d.hideSetupHints),
+            useDynamicColor = prefs.getBoolean("useDynamicColor", d.useDynamicColor),
         )
     }
 
@@ -37,6 +40,7 @@ class SettingsStore(context: Context) {
             .putString("folderDisplayName", v.folderDisplayName)
             .putBoolean("useMediaStoreScan", v.useMediaStoreScan)
             .putBoolean("hideSetupHints", v.hideSetupHints)
+            .putBoolean("useDynamicColor", v.useDynamicColor)
             .apply()
         _flow.value = v
     }

@@ -4,13 +4,17 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
+import android.os.SystemClock
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
-/** Plays one recording URI at a time with speed and seek support; state is observable from Compose. */
+/**
+ * Plays one recording URI at a time with speed, skip, and seek support; state is observable from Compose.
+ * Negative recording IDs are treated as simulated demo items for the UI Style Playground.
+ */
 class PlayerController {
     var currentId by mutableStateOf<Long?>(null)
         private set
@@ -24,29 +28,40 @@ class PlayerController {
         private set
 
     private var player: MediaPlayer? = null
+    private var simulatedMode: Boolean = false
+    private var lastSimTickElapsedMs: Long = 0L
 
-    fun toggle(context: Context, id: Long, uri: Uri) {
-        if (currentId == id && player != null) {
+    fun toggle(context: Context, id: Long, uri: Uri, fallbackDurationMs: Long = 0L) {
+        if (currentId == id && (player != null || simulatedMode)) {
             if (isPlaying) pause() else resume()
             return
         }
-        start(context, id, uri, 0)
+        start(context, id, uri, 0, fallbackDurationMs)
     }
 
-    /** Starts or jumps playback of [id] directly to [seekMs] (used by tap-to-seek transcripts and Smart Search). */
-    fun playFrom(context: Context, id: Long, uri: Uri, seekMs: Int) {
+    /** Starts or jumps playback of [id] directly to [seekMs] (used by scrubbing, tap-to-seek transcripts, etc.). */
+    fun playFrom(context: Context, id: Long, uri: Uri, seekMs: Int, fallbackDurationMs: Long = 0L) {
         val target = seekMs.coerceAtLeast(0)
-        if (currentId == id && player != null) {
-            player?.seekTo(target)
-            positionMs = target
+        if (currentId == id && (player != null || simulatedMode)) {
+            seekTo(id, target)
             if (!isPlaying) resume()
             return
         }
-        start(context, id, uri, target)
+        start(context, id, uri, target, fallbackDurationMs)
     }
 
-    private fun start(context: Context, id: Long, uri: Uri, initialPositionMs: Int) {
+    private fun start(context: Context, id: Long, uri: Uri, initialPositionMs: Int, fallbackDurationMs: Long) {
         release()
+        if (id < 0L) {
+            val safeDuration = fallbackDurationMs.coerceAtLeast(1_000L).toInt()
+            simulatedMode = true
+            currentId = id
+            durationMs = safeDuration
+            positionMs = initialPositionMs.coerceIn(0, safeDuration)
+            lastSimTickElapsedMs = SystemClock.elapsedRealtime()
+            isPlaying = true
+            return
+        }
         try {
             val mp = MediaPlayer()
             mp.setAudioAttributes(
@@ -79,8 +94,21 @@ class PlayerController {
     fun seekTo(id: Long, ms: Int) {
         if (currentId != id) return
         val clamped = ms.coerceIn(0, durationMs.coerceAtLeast(0))
-        player?.seekTo(clamped)
+        if (!simulatedMode) {
+            player?.seekTo(clamped)
+        } else {
+            lastSimTickElapsedMs = SystemClock.elapsedRealtime()
+        }
         positionMs = clamped
+    }
+
+    fun skipBy(context: Context, id: Long, uri: Uri, deltaMs: Int, fallbackDurationMs: Long = 0L) {
+        if (currentId != id) {
+            val target = deltaMs.coerceAtLeast(0)
+            start(context, id, uri, target, fallbackDurationMs)
+            return
+        }
+        seekTo(id, positionMs + deltaMs)
     }
 
     fun cycleSpeed() {
@@ -103,17 +131,41 @@ class PlayerController {
     }
 
     fun pause() {
+        if (simulatedMode) {
+            tick()
+            isPlaying = false
+            return
+        }
         player?.takeIf { it.isPlaying }?.pause()
         isPlaying = false
     }
 
     private fun resume() {
+        if (simulatedMode) {
+            lastSimTickElapsedMs = SystemClock.elapsedRealtime()
+            isPlaying = true
+            return
+        }
         player?.start()
         isPlaying = player != null
     }
 
     /** Called periodically while playing to refresh [positionMs]. */
     fun tick() {
+        if (simulatedMode) {
+            if (!isPlaying) return
+            val now = SystemClock.elapsedRealtime()
+            val delta = ((now - lastSimTickElapsedMs).coerceAtLeast(0L) * playbackSpeed).toInt()
+            lastSimTickElapsedMs = now
+            val next = positionMs + delta
+            if (next >= durationMs && durationMs > 0) {
+                positionMs = 0
+                isPlaying = false
+            } else {
+                positionMs = next
+            }
+            return
+        }
         val mp = player ?: return
         if (isPlaying) positionMs = mp.currentPosition
     }
@@ -121,6 +173,7 @@ class PlayerController {
     fun release() {
         player?.release()
         player = null
+        simulatedMode = false
         currentId = null
         isPlaying = false
         positionMs = 0
