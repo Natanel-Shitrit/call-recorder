@@ -5,7 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
+import android.provider.DocumentsContract
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -39,12 +41,17 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import io.github.joroizin.callrecorder.R
+import io.github.joroizin.callrecorder.app
+import io.github.joroizin.callrecorder.data.CallRecordingsScanner
 
 data class SetupStatus(
+    val folderSelected: Boolean,
+    val mediaAudioGranted: Boolean,
     val callDetails: Boolean,
 ) {
-    val ready: Boolean get() = true
-    val complete: Boolean get() = callDetails
+    val hasRecordingsAccess: Boolean get() = folderSelected || mediaAudioGranted
+    val ready: Boolean get() = hasRecordingsAccess
+    val complete: Boolean get() = hasRecordingsAccess && callDetails
 }
 
 private val CALL_DETAIL_PERMISSIONS = arrayOf(
@@ -52,11 +59,38 @@ private val CALL_DETAIL_PERMISSIONS = arrayOf(
     Manifest.permission.READ_CONTACTS,
 )
 
+private fun audioPermission(): String =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_AUDIO
+    } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+
 fun readSetupStatus(context: Context): SetupStatus {
     fun granted(p: String) = context.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+    val settings = context.app.settings.flow.value
     return SetupStatus(
+        folderSelected = CallRecordingsScanner.hasPersistedTreeAccess(context, settings.folderTreeUri),
+        mediaAudioGranted = CallRecordingsScanner.hasMediaAudioPermission(context),
         callDetails = CALL_DETAIL_PERMISSIONS.all(::granted),
     )
+}
+
+fun persistFolderTree(context: Context, uri: Uri) {
+    val resolver = context.contentResolver
+    val rwFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+    val granted = runCatching { resolver.takePersistableUriPermission(uri, rwFlags) }.isSuccess
+    if (!granted) {
+        runCatching { resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+    }
+    val label = runCatching {
+        DocumentsContract.getTreeDocumentId(uri)
+            .substringAfter(':', uri.lastPathSegment ?: "CallRecordings")
+    }.getOrDefault("Recordings/CallRecordings")
+
+    context.app.settings.update {
+        it.copy(folderTreeUri = uri.toString(), folderDisplayName = label)
+    }
 }
 
 private fun openAppSettings(context: Context) {
@@ -75,36 +109,68 @@ fun SetupCard(
 ) {
     val context = LocalContext.current
     var requestedAt by remember { mutableLongStateOf(0L) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
         val instantDenial = result.values.any { !it } && SystemClock.elapsedRealtime() - requestedAt < 350
         if (instantDenial) openAppSettings(context)
         onStatusChanged()
     }
-    val request = { permissions: Array<String> ->
+    val folderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            persistFolderTree(context, uri)
+            onStatusChanged()
+        }
+    }
+
+    val requestPermissions = { permissions: Array<String> ->
         requestedAt = SystemClock.elapsedRealtime()
-        launcher.launch(permissions)
+        permLauncher.launch(permissions)
     }
 
     Card(
         modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
+        colors = CardDefaults.cardColors(
+            containerColor = if (status.ready) MaterialTheme.colorScheme.surfaceContainerHigh
+            else MaterialTheme.colorScheme.errorContainer
+        ),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text(
-                text = if (!status.complete) "Optional setup" else "Setup complete",
+                text = when {
+                    !status.ready -> "Connect GrapheneOS CallRecordings"
+                    !status.complete -> "Optional setup"
+                    else -> "Setup complete"
+                },
                 style = MaterialTheme.typography.titleMedium,
             )
+
+            if (showCompleted || !status.hasRecordingsAccess) {
+                SetupRow(
+                    done = status.hasRecordingsAccess,
+                    required = true,
+                    title = "Recordings/CallRecordings folder",
+                    description = "Required. Select the native GrapheneOS CallRecordings folder (no broad storage " +
+                        "permission needed), or grant Audio access with GrapheneOS Storage Scopes.",
+                    action = "Choose folder",
+                    onAction = { folderLauncher.launch(CallRecordingsScanner.initialCallRecordingsTreeUri()) },
+                    secondaryAction = if (!status.mediaAudioGranted) "Use Storage Scopes" else null,
+                    onSecondaryAction = { requestPermissions(arrayOf(audioPermission())) },
+                )
+            }
+
             if (showCompleted || !status.callDetails) {
                 SetupRow(
                     done = status.callDetails,
+                    required = false,
                     title = "Caller name & direction",
-                    description = "Optional. Call log and contacts are used to label each recording with the " +
-                        "caller's name, number, and call direction.",
+                    description = "Optional. Call log and contacts enrich GrapheneOS recordings with contact " +
+                        "names and incoming/outgoing call direction.",
                     action = "Allow",
-                    onAction = { request(CALL_DETAIL_PERMISSIONS) },
+                    onAction = { requestPermissions(CALL_DETAIL_PERMISSIONS) },
                 )
             }
-            if (onDismiss != null && !status.complete) {
+
+            if (onDismiss != null && status.ready && !status.complete) {
                 TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) { Text("Not now") }
             }
         }
@@ -114,21 +180,30 @@ fun SetupCard(
 @Composable
 private fun SetupRow(
     done: Boolean,
+    required: Boolean,
     title: String,
     description: String,
     action: String,
     onAction: () -> Unit,
+    secondaryAction: String? = null,
+    onSecondaryAction: () -> Unit = {},
 ) {
     Row(verticalAlignment = Alignment.Top) {
         Box(Modifier.padding(top = 2.dp).size(20.dp), contentAlignment = Alignment.Center) {
-            if (done) {
-                Icon(
+            when {
+                done -> Icon(
                     painterResource(R.drawable.ic_check),
                     contentDescription = "Done",
                     tint = MaterialTheme.colorScheme.primary,
                 )
-            } else {
-                Box(Modifier.size(16.dp).border(2.dp, MaterialTheme.colorScheme.outline, CircleShape))
+                required -> Icon(
+                    painterResource(R.drawable.ic_warning),
+                    contentDescription = "Required",
+                    tint = MaterialTheme.colorScheme.error,
+                )
+                else -> Box(
+                    Modifier.size(16.dp).border(2.dp, MaterialTheme.colorScheme.outline, CircleShape)
+                )
             }
         }
         Spacer(Modifier.width(12.dp))
@@ -137,7 +212,13 @@ private fun SetupRow(
             Text(description, style = MaterialTheme.typography.bodySmall)
             if (!done) {
                 Spacer(Modifier.height(8.dp))
-                FilledTonalButton(onClick = onAction) { Text(action) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    FilledTonalButton(onClick = onAction) { Text(action) }
+                    if (secondaryAction != null) {
+                        Spacer(Modifier.width(8.dp))
+                        TextButton(onClick = onSecondaryAction) { Text(secondaryAction) }
+                    }
+                }
             }
         }
     }

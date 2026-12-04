@@ -1,14 +1,16 @@
 package io.github.joroizin.callrecorder.ui
 
+import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.net.Uri
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import java.io.File
 
-/** Plays one recording at a time; state is observable from Compose. */
+/** Plays one recording URI at a time with speed and seek support; state is observable from Compose. */
 class PlayerController {
     var currentId by mutableStateOf<Long?>(null)
         private set
@@ -18,14 +20,32 @@ class PlayerController {
         private set
     var durationMs by mutableIntStateOf(0)
         private set
+    var playbackSpeed by mutableFloatStateOf(1.0f)
+        private set
 
     private var player: MediaPlayer? = null
 
-    fun toggle(id: Long, file: File) {
+    fun toggle(context: Context, id: Long, uri: Uri) {
         if (currentId == id && player != null) {
             if (isPlaying) pause() else resume()
             return
         }
+        start(context, id, uri, 0)
+    }
+
+    /** Starts or jumps playback of [id] directly to [seekMs] (used by tap-to-seek transcripts and Smart Search). */
+    fun playFrom(context: Context, id: Long, uri: Uri, seekMs: Int) {
+        val target = seekMs.coerceAtLeast(0)
+        if (currentId == id && player != null) {
+            player?.seekTo(target)
+            positionMs = target
+            if (!isPlaying) resume()
+            return
+        }
+        start(context, id, uri, target)
+    }
+
+    private fun start(context: Context, id: Long, uri: Uri, initialPositionMs: Int) {
         release()
         try {
             val mp = MediaPlayer()
@@ -35,17 +55,21 @@ class PlayerController {
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
                     .build()
             )
-            mp.setDataSource(file.path)
+            mp.setDataSource(context.applicationContext, uri)
             mp.prepare()
             mp.setOnCompletionListener {
                 isPlaying = false
                 positionMs = 0
                 it.seekTo(0)
             }
+            val safeDuration = mp.duration.coerceAtLeast(0)
+            val safeSeek = initialPositionMs.coerceIn(0, safeDuration)
+            if (safeSeek > 0) mp.seekTo(safeSeek)
             player = mp
             currentId = id
-            durationMs = mp.duration
-            positionMs = 0
+            durationMs = safeDuration
+            positionMs = safeSeek
+            applySpeed(mp, playbackSpeed)
             resume()
         } catch (_: Exception) {
             release()
@@ -54,8 +78,28 @@ class PlayerController {
 
     fun seekTo(id: Long, ms: Int) {
         if (currentId != id) return
-        player?.seekTo(ms)
-        positionMs = ms
+        val clamped = ms.coerceIn(0, durationMs.coerceAtLeast(0))
+        player?.seekTo(clamped)
+        positionMs = clamped
+    }
+
+    fun cycleSpeed() {
+        val next = when {
+            playbackSpeed < 1.2f -> 1.25f
+            playbackSpeed < 1.45f -> 1.5f
+            playbackSpeed < 1.9f -> 2.0f
+            else -> 1.0f
+        }
+        playbackSpeed = next
+        player?.let { applySpeed(it, next) }
+    }
+
+    private fun applySpeed(mp: MediaPlayer, speed: Float) {
+        runCatching {
+            val wasPlaying = mp.isPlaying
+            mp.playbackParams = mp.playbackParams.setSpeed(speed)
+            if (!wasPlaying && mp.isPlaying) mp.pause()
+        }
     }
 
     fun pause() {

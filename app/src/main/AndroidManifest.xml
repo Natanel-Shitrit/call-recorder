@@ -1,9 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- Deliberately NO android.permission.INTERNET: this app cannot talk to the network. -->
+    <!-- Deliberately NO android.permission.INTERNET: audio, transcripts and AI stay 100% on-device. -->
 
-    <!-- Optional: label recordings with caller name, phone number and direction. -->
+    <!-- Optional: auto-discover recordings in Recordings/CallRecordings via MediaStore / GrapheneOS Storage Scopes.
+         Users can also grant folder access via the system document picker (SAF) without this permission. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="32" />
+    <!-- Optional: enrich native recordings with caller name, phone number and incoming/outgoing direction. -->
     <uses-permission android:name="android.permission.READ_CALL_LOG" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
 
