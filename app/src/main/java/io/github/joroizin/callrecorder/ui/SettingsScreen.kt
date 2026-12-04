@@ -124,7 +124,7 @@ fun SettingsScreen(
 
             SectionTitle("Privacy")
             Text(
-                "Call Notes does not record audio, holds no microphone or accessibility permissions, and has no internet permission. " +
+                "Recall does not record audio, holds no microphone or accessibility permissions, and has no internet permission. " +
                     "It reads recordings made by GrapheneOS's native Dialer.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -192,7 +192,7 @@ fun DiagnosticsScreen(onBack: () -> Unit) {
                 actions = {
                     TextButton(onClick = {
                         context.getSystemService(ClipboardManager::class.java)
-                            .setPrimaryClip(ClipData.newPlainText("Call Notes log", text))
+                            .setPrimaryClip(ClipData.newPlainText("Recall log", text))
                         Toast.makeText(context, "Log copied", Toast.LENGTH_SHORT).show()
                     }) { Text("Copy") }
                     TextButton(onClick = {

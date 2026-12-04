@@ -151,7 +151,7 @@ fun RecordingsScreen(status: SetupStatus, onStatusChanged: () -> Unit, onOpenSet
                             modifier = Modifier.fillMaxWidth().focusRequester(focus),
                         )
                     } else {
-                        Text("Call Notes")
+                        Text("Recall")
                     }
                 },
                 actions = {
@@ -242,7 +242,7 @@ fun RecordingsScreen(status: SetupStatus, onStatusChanged: () -> Unit, onOpenSet
             onDismissRequest = { pendingDelete = null },
             title = { Text("Delete recording?") },
             text = {
-                Text("Remove ${recording.title} from Call Notes? You can also delete the file from Recordings/CallRecordings.")
+                Text("Remove ${recording.title} from Recall? You can also delete the file from Recordings/CallRecordings.")
             },
             confirmButton = {
                 TextButton(onClick = {
