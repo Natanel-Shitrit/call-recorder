@@ -4,45 +4,12 @@ import android.content.Context
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
-/** How hard the recorder may amplify quiet audio (the other party is only heard acoustically). */
-enum class Boost(val label: String, val maxGainDb: Float) {
-    OFF("Off", 0f),
-    LOW("Low", 15f),
-    MEDIUM("Medium", 30f),
-    HIGH("High", 42f),
-}
-
-/** How long a recording is kept before it is deleted automatically. */
-enum class Retention(val label: String, val days: Int?) {
-    DAY_1("1 day", 1),
-    DAYS_3("3 days", 3),
-    DAYS_7("7 days", 7),
-    DAYS_30("30 days", 30),
-    DAYS_90("90 days", 90),
-    MONTHS_6("6 months", 180),
-    YEAR_1("1 year", 365),
-    YEARS_2("2 years", 730),
-    FOREVER("Forever", null);
-
-    /** Recordings that started before this moment have expired; null when nothing ever does. */
-    fun cutoff(now: Long): Long? = days?.let { now - it * DAY_MS }
-
-    private companion object {
-        const val DAY_MS = 24L * 60 * 60 * 1000
-    }
-}
-
 data class AppSettings(
-    val recordPhoneCalls: Boolean = true,
-    val recordVoipCalls: Boolean = false,
-    val boost: Boost = Boost.MEDIUM,
-    val maximizeCallVolume: Boolean = false,
-    val bitrateKbps: Int = 64,
-    val retention: Retention = Retention.DAYS_90,
-    /** Also capture phone calls from the call audio itself, through Shizuku, when it is running. */
-    val directCapture: Boolean = false,
-    /** Direct captures only: keep the two sides apart as a stereo file instead of mixing them. */
-    val separateChannels: Boolean = false,
+    /** Persisted SAF tree URI for the GrapheneOS Recordings/CallRecordings directory. */
+    val folderTreeUri: String? = null,
+    val folderDisplayName: String? = null,
+    /** Also scan MediaStore audio under Recordings/CallRecordings when permission is granted. */
+    val useMediaStoreScan: Boolean = true,
     /** The user chose "Not now" for the optional setup items on the home screen. */
     val hideSetupHints: Boolean = false,
 )
@@ -55,15 +22,9 @@ class SettingsStore(context: Context) {
     private fun load(): AppSettings {
         val d = AppSettings()
         return AppSettings(
-            recordPhoneCalls = prefs.getBoolean("recordPhoneCalls", d.recordPhoneCalls),
-            recordVoipCalls = prefs.getBoolean("recordVoipCalls", d.recordVoipCalls),
-            boost = Boost.entries.firstOrNull { it.name == prefs.getString("boost", null) } ?: d.boost,
-            maximizeCallVolume = prefs.getBoolean("maximizeCallVolume", d.maximizeCallVolume),
-            bitrateKbps = prefs.getInt("bitrateKbps", d.bitrateKbps),
-            retention = Retention.entries.firstOrNull { it.name == prefs.getString("retention", null) }
-                ?: d.retention,
-            directCapture = prefs.getBoolean("directCapture", d.directCapture),
-            separateChannels = prefs.getBoolean("separateChannels", d.separateChannels),
+            folderTreeUri = prefs.getString("folderTreeUri", d.folderTreeUri),
+            folderDisplayName = prefs.getString("folderDisplayName", d.folderDisplayName),
+            useMediaStoreScan = prefs.getBoolean("useMediaStoreScan", d.useMediaStoreScan),
             hideSetupHints = prefs.getBoolean("hideSetupHints", d.hideSetupHints),
         )
     }
@@ -72,14 +33,9 @@ class SettingsStore(context: Context) {
     fun update(transform: (AppSettings) -> AppSettings) {
         val v = transform(_flow.value)
         prefs.edit()
-            .putBoolean("recordPhoneCalls", v.recordPhoneCalls)
-            .putBoolean("recordVoipCalls", v.recordVoipCalls)
-            .putString("boost", v.boost.name)
-            .putBoolean("maximizeCallVolume", v.maximizeCallVolume)
-            .putInt("bitrateKbps", v.bitrateKbps)
-            .putString("retention", v.retention.name)
-            .putBoolean("directCapture", v.directCapture)
-            .putBoolean("separateChannels", v.separateChannels)
+            .putString("folderTreeUri", v.folderTreeUri)
+            .putString("folderDisplayName", v.folderDisplayName)
+            .putBoolean("useMediaStoreScan", v.useMediaStoreScan)
             .putBoolean("hideSetupHints", v.hideSetupHints)
             .apply()
         _flow.value = v

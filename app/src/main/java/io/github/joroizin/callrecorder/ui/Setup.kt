@@ -1,14 +1,13 @@
 package io.github.joroizin.callrecorder.ui
 
 import android.Manifest
-import android.app.Activity
-import android.content.ComponentName
 import android.content.Context
-import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.SystemClock
+import android.provider.DocumentsContract
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -42,47 +41,56 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import io.github.joroizin.callrecorder.R
-import io.github.joroizin.callrecorder.service.RecorderAccessibilityService
+import io.github.joroizin.callrecorder.app
+import io.github.joroizin.callrecorder.data.CallRecordingsScanner
 
 data class SetupStatus(
-    val microphone: Boolean,
-    val accessibility: Boolean,
+    val folderSelected: Boolean,
+    val mediaAudioGranted: Boolean,
     val callDetails: Boolean,
-    val notifications: Boolean,
 ) {
-    /** Enough to record calls at all. */
-    val ready: Boolean get() = microphone && accessibility
-    val complete: Boolean get() = ready && callDetails && notifications
+    val hasRecordingsAccess: Boolean get() = folderSelected || mediaAudioGranted
+    val ready: Boolean get() = hasRecordingsAccess
+    val complete: Boolean get() = hasRecordingsAccess && callDetails
 }
 
 private val CALL_DETAIL_PERMISSIONS = arrayOf(
-    Manifest.permission.READ_PHONE_STATE,
     Manifest.permission.READ_CALL_LOG,
     Manifest.permission.READ_CONTACTS,
 )
 
+private fun audioPermission(): String =
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        Manifest.permission.READ_MEDIA_AUDIO
+    } else {
+        Manifest.permission.READ_EXTERNAL_STORAGE
+    }
+
 fun readSetupStatus(context: Context): SetupStatus {
     fun granted(p: String) = context.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
+    val settings = context.app.settings.flow.value
     return SetupStatus(
-        microphone = granted(Manifest.permission.RECORD_AUDIO),
-        accessibility = isAccessibilityServiceEnabled(context),
+        folderSelected = CallRecordingsScanner.hasPersistedTreeAccess(context, settings.folderTreeUri),
+        mediaAudioGranted = CallRecordingsScanner.hasMediaAudioPermission(context),
         callDetails = CALL_DETAIL_PERMISSIONS.all(::granted),
-        notifications = granted(Manifest.permission.POST_NOTIFICATIONS),
     )
 }
 
-private fun isAccessibilityServiceEnabled(context: Context): Boolean {
-    val me = ComponentName(context, RecorderAccessibilityService::class.java)
-    val enabled = Settings.Secure.getString(
-        context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
-    ) ?: return false
-    return enabled.split(':').any { ComponentName.unflattenFromString(it) == me }
-}
+fun persistFolderTree(context: Context, uri: Uri) {
+    val resolver = context.contentResolver
+    val rwFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+    val granted = runCatching { resolver.takePersistableUriPermission(uri, rwFlags) }.isSuccess
+    if (!granted) {
+        runCatching { resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+    }
+    val label = runCatching {
+        DocumentsContract.getTreeDocumentId(uri)
+            .substringAfter(':', uri.lastPathSegment ?: "CallRecordings")
+    }.getOrDefault("Recordings/CallRecordings")
 
-private tailrec fun Context.findActivity(): Activity? = when (this) {
-    is Activity -> this
-    is ContextWrapper -> baseContext.findActivity()
-    else -> null
+    context.app.settings.update {
+        it.copy(folderTreeUri = uri.toString(), folderDisplayName = label)
+    }
 }
 
 private fun openAppSettings(context: Context) {
@@ -91,10 +99,6 @@ private fun openAppSettings(context: Context) {
     )
 }
 
-/**
- * The setup checklist. With [showCompleted] it lists every item (settings screen); without it,
- * only what still needs attention (home screen).
- */
 @Composable
 fun SetupCard(
     status: SetupStatus,
@@ -105,17 +109,22 @@ fun SetupCard(
 ) {
     val context = LocalContext.current
     var requestedAt by remember { mutableLongStateOf(0L) }
-    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-        // If Android answered "denied" instantly it never showed a dialog (the user chose
-        // "don't allow" before), so the only way forward is the app's settings page.
+
+    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
         val instantDenial = result.values.any { !it } && SystemClock.elapsedRealtime() - requestedAt < 350
         if (instantDenial) openAppSettings(context)
-        RecorderAccessibilityService.instance?.refreshCallbacks()
         onStatusChanged()
     }
-    val request = { permissions: Array<String> ->
+    val folderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            persistFolderTree(context, uri)
+            onStatusChanged()
+        }
+    }
+
+    val requestPermissions = { permissions: Array<String> ->
         requestedAt = SystemClock.elapsedRealtime()
-        launcher.launch(permissions)
+        permLauncher.launch(permissions)
     }
 
     Card(
@@ -128,61 +137,39 @@ fun SetupCard(
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Text(
                 text = when {
-                    !status.ready -> "Finish setup to start recording"
+                    !status.ready -> "Connect GrapheneOS CallRecordings"
                     !status.complete -> "Optional setup"
                     else -> "Setup complete"
                 },
                 style = MaterialTheme.typography.titleMedium,
             )
-            if (showCompleted || !status.microphone) {
+
+            if (showCompleted || !status.hasRecordingsAccess) {
                 SetupRow(
-                    done = status.microphone,
+                    done = status.hasRecordingsAccess,
                     required = true,
-                    title = "Microphone",
-                    description = "Required. Calls are recorded through the phone's microphone. " +
-                        "Choose “While using the app” — “Only this time” stops working as soon as you leave.",
-                    action = "Allow",
-                    onAction = { request(arrayOf(Manifest.permission.RECORD_AUDIO)) },
+                    title = "Recordings/CallRecordings folder",
+                    description = "Required. Select the native GrapheneOS CallRecordings folder (no broad storage " +
+                        "permission needed), or grant Audio access with GrapheneOS Storage Scopes.",
+                    action = "Choose folder",
+                    onAction = { folderLauncher.launch(CallRecordingsScanner.initialCallRecordingsTreeUri()) },
+                    secondaryAction = if (!status.mediaAudioGranted) "Use Storage Scopes" else null,
+                    onSecondaryAction = { requestPermissions(arrayOf(audioPermission())) },
                 )
             }
-            if (showCompleted || !status.accessibility) {
-                SetupRow(
-                    done = status.accessibility,
-                    required = true,
-                    title = "Accessibility service",
-                    description = "Required. Android blocks the microphone during calls for every app " +
-                        "except accessibility services. Find “Call Recorder” in the list and turn it on. " +
-                        "The service is declared without screen access: it cannot read or control anything.",
-                    action = "Open settings",
-                    onAction = { context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) },
-                    note = "If the switch is greyed out (“restricted setting”): open App info, tap ⋮ in the " +
-                        "top corner, choose “Allow restricted settings”, then try again.",
-                    secondaryAction = "App info",
-                    onSecondaryAction = { openAppSettings(context) },
-                )
-            }
+
             if (showCompleted || !status.callDetails) {
                 SetupRow(
                     done = status.callDetails,
                     required = false,
-                    title = "Call details",
-                    description = "Optional. Phone state, call log and contacts are used to label each " +
-                        "recording with the number, name and direction of the call.",
+                    title = "Caller name & direction",
+                    description = "Optional. Call log and contacts enrich GrapheneOS recordings with contact " +
+                        "names and incoming/outgoing call direction.",
                     action = "Allow",
-                    onAction = { request(CALL_DETAIL_PERMISSIONS) },
+                    onAction = { requestPermissions(CALL_DETAIL_PERMISSIONS) },
                 )
             }
-            if (showCompleted || !status.notifications) {
-                SetupRow(
-                    done = status.notifications,
-                    required = false,
-                    title = "Notifications",
-                    description = "Optional. Shows a notification with a stop button while recording, " +
-                        "and warns you if a call could not be recorded.",
-                    action = "Allow",
-                    onAction = { request(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) },
-                )
-            }
+
             if (onDismiss != null && status.ready && !status.complete) {
                 TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) { Text("Not now") }
             }
@@ -198,7 +185,6 @@ private fun SetupRow(
     description: String,
     action: String,
     onAction: () -> Unit,
-    note: String? = null,
     secondaryAction: String? = null,
     onSecondaryAction: () -> Unit = {},
 ) {
@@ -225,10 +211,6 @@ private fun SetupRow(
             Text(title, style = MaterialTheme.typography.titleSmall)
             Text(description, style = MaterialTheme.typography.bodySmall)
             if (!done) {
-                if (note != null) {
-                    Spacer(Modifier.height(6.dp))
-                    Text(note, style = MaterialTheme.typography.bodySmall)
-                }
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     FilledTonalButton(onClick = onAction) { Text(action) }
