@@ -45,10 +45,11 @@ private fun AppRoot() {
     var status by remember { mutableStateOf(readSetupStatus(context)) }
     val refresh = { status = readSetupStatus(context) }
 
+    // Re-check permissions and scan GrapheneOS Recordings/CallRecordings whenever returning to the app.
     LifecycleResumeEffect(Unit) {
         refresh()
         if (readSetupStatus(context).hasRecordingsAccess) {
-            context.app.syncRecordingsAsync()
+            context.app.coordinator.syncRecordingsAsync()
         }
         onPauseOrDispose { }
     }
@@ -59,7 +60,7 @@ private fun AppRoot() {
             onStatusChanged = {
                 refresh()
                 if (readSetupStatus(context).hasRecordingsAccess) {
-                    context.app.syncRecordingsAsync()
+                    context.app.coordinator.syncRecordingsAsync()
                 }
             },
             onOpenSettings = { screen = Screen.SETTINGS },
@@ -72,7 +73,7 @@ private fun AppRoot() {
                 onStatusChanged = {
                     refresh()
                     if (readSetupStatus(context).hasRecordingsAccess) {
-                        context.app.syncRecordingsAsync()
+                        context.app.coordinator.syncRecordingsAsync()
                     }
                 },
                 onBack = { screen = Screen.RECORDINGS },

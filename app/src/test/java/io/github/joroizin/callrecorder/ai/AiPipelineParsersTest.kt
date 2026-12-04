@@ -1,0 +1,97 @@
+package io.github.joroizin.callrecorder.ai
+
+import io.github.joroizin.callrecorder.data.SegmentJson
+import io.github.joroizin.callrecorder.data.TranscriptSegment
+import io.github.joroizin.callrecorder.data.VectorCodec
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+class AiPipelineParsersTest {
+
+    @Test
+    fun pcmResamplerDownmixesAndResamplesTo16k() {
+        val stereo = shortArrayOf(1000, -1000, 2000, 4000)
+        val mono = PcmResampler.toMono(stereo, channels = 2)
+        assertEquals(2, mono.size)
+        assertEquals(0.toShort(), mono[0])
+        assertEquals(3000.toShort(), mono[1])
+
+        // 48 kHz -> 16 kHz reduces sample count by 3x.
+        val input48k = ShortArray(480) { 1234 }
+        val resampled = PcmResampler.resampleTo16k(input48k, sourceSampleRate = 48_000)
+        assertEquals(160, resampled.size)
+        assertEquals(1234.toShort(), resampled[80])
+
+        val header = PcmResampler.buildWavHeader(pcmDataBytes = 320L)
+        assertEquals(44, header.size)
+        assertEquals("RIFF", String(header, 0, 4, Charsets.US_ASCII))
+        assertEquals("WAVE", String(header, 8, 4, Charsets.US_ASCII))
+        val sr = ByteBuffer.wrap(header, 24, 4).order(ByteOrder.LITTLE_ENDIAN).int
+        assertEquals(16_000, sr)
+    }
+
+    @Test
+    fun parsesWhisperSegmentsJsonWithTimestampsAndLanguage() {
+        val raw = """
+            {
+              "language": "he",
+              "segments": [
+                {"text": " שלום, מדבר דני. ", "t0": 0, "t1": 2100, "speaker_turn_next": false},
+                {"text": "נתאם למחר בעשר.", "t0": 2100, "t1": 4500, "speaker_turn_next": true}
+              ]
+            }
+        """.trimIndent()
+        val parsed = WhisperOutputParser.parse(raw)
+        assertEquals("he", parsed.language)
+        assertEquals(2, parsed.segments.size)
+        assertEquals(2100L, parsed.segments[1].startMs)
+        assertEquals("שלום, מדבר דני. נתאם למחר בעשר.", parsed.fullText)
+    }
+
+    @Test
+    fun chunksSegmentsWithOverlapAndPreservesTimestamps() {
+        val segments = listOf(
+            TranscriptSegment("First sentence about the car service.", 0L, 4_000L),
+            TranscriptSegment("Second sentence about brake pads replacement.", 4_000L, 9_000L),
+            TranscriptSegment("Third sentence confirming Thursday at 9am.", 9_000L, 14_000L),
+        )
+        val chunks = TranscriptChunker.chunk(recordingId = 7L, segments = segments, maxChars = 70, overlapSegments = 1)
+        assertTrue(chunks.size >= 2)
+        assertEquals(0L, chunks.first().startMs)
+        assertEquals(14_000L, chunks.last().endMs)
+        assertTrue(chunks.all { it.recordingId == 7L })
+    }
+
+    @Test
+    fun parsesStructuredSummaryAndStripsThinkBlocks() {
+        val raw = """
+            <think>Let me summarize this call.</think>
+            SUMMARY: Confirmed car brake inspection with the garage for Thursday morning.
+            KEY_POINTS:
+            - Drop off car at 9:00 AM on Thursday
+            - Estimated cost is 650 NIS
+        """.trimIndent()
+        val result = SummaryParser.parse(raw)
+        assertEquals("Confirmed car brake inspection with the garage for Thursday morning.", result.summary)
+        assertEquals(2, result.keyPoints.size)
+        assertEquals("Drop off car at 9:00 AM on Thursday", result.keyPoints[0])
+    }
+
+    @Test
+    fun vectorAndSegmentJsonRoundTrip() {
+        val v = VectorCodec.l2Normalize(floatArrayOf(3f, 4f))
+        assertEquals(0.6f, v[0], 1e-4f)
+        assertEquals(0.8f, v[1], 1e-4f)
+        val decoded = VectorCodec.decode(VectorCodec.encode(v))
+        assertNotNull(decoded)
+        assertEquals(1.0f, VectorCodec.cosineSimilarity(v, decoded!!), 1e-4f)
+
+        val segs = listOf(TranscriptSegment("Hello world", 1200L, 3400L))
+        val restored = SegmentJson.decode(SegmentJson.encode(segs))
+        assertEquals(segs, restored)
+    }
+}

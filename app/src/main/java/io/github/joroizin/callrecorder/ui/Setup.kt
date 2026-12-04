@@ -43,15 +43,18 @@ import androidx.compose.ui.unit.dp
 import io.github.joroizin.callrecorder.R
 import io.github.joroizin.callrecorder.app
 import io.github.joroizin.callrecorder.data.CallRecordingsScanner
+import java.io.File
 
 data class SetupStatus(
     val folderSelected: Boolean,
     val mediaAudioGranted: Boolean,
     val callDetails: Boolean,
+    val aiReady: Boolean,
 ) {
+    /** Either a SAF folder or MediaStore/Storage Scopes access is enough to list GrapheneOS call recordings. */
     val hasRecordingsAccess: Boolean get() = folderSelected || mediaAudioGranted
     val ready: Boolean get() = hasRecordingsAccess
-    val complete: Boolean get() = hasRecordingsAccess && callDetails
+    val complete: Boolean get() = hasRecordingsAccess && callDetails && aiReady
 }
 
 private val CALL_DETAIL_PERMISSIONS = arrayOf(
@@ -69,10 +72,12 @@ private fun audioPermission(): String =
 fun readSetupStatus(context: Context): SetupStatus {
     fun granted(p: String) = context.checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED
     val settings = context.app.settings.flow.value
+    val whisperOk = !settings.whisperModelPath.isNullOrBlank() && File(settings.whisperModelPath).exists()
     return SetupStatus(
         folderSelected = CallRecordingsScanner.hasPersistedTreeAccess(context, settings.folderTreeUri),
         mediaAudioGranted = CallRecordingsScanner.hasMediaAudioPermission(context),
         callDetails = CALL_DETAIL_PERMISSIONS.all(::granted),
+        aiReady = whisperOk,
     )
 }
 
@@ -99,12 +104,16 @@ private fun openAppSettings(context: Context) {
     )
 }
 
+/**
+ * Setup checklist for GrapheneOS CallRecordings access, optional caller enrichment, and on-device AI models.
+ */
 @Composable
 fun SetupCard(
     status: SetupStatus,
     onStatusChanged: () -> Unit,
     showCompleted: Boolean,
     modifier: Modifier = Modifier,
+    onOpenAiSettings: (() -> Unit)? = null,
     onDismiss: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -170,6 +179,19 @@ fun SetupCard(
                 )
             }
 
+            if (showCompleted || !status.aiReady) {
+                SetupRow(
+                    done = status.aiReady,
+                    required = false,
+                    title = "On-device AI models",
+                    description = "Optional. Import local Whisper, LLM, and embedding models in Settings for " +
+                        "offline transcription, call summaries, and natural-language Smart Search.",
+                    action = "Configure AI",
+                    onAction = { onOpenAiSettings?.invoke() },
+                    showAction = onOpenAiSettings != null,
+                )
+            }
+
             if (onDismiss != null && status.ready && !status.complete) {
                 TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) { Text("Not now") }
             }
@@ -185,6 +207,7 @@ private fun SetupRow(
     description: String,
     action: String,
     onAction: () -> Unit,
+    showAction: Boolean = true,
     secondaryAction: String? = null,
     onSecondaryAction: () -> Unit = {},
 ) {
@@ -210,7 +233,7 @@ private fun SetupRow(
         Column(Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleSmall)
             Text(description, style = MaterialTheme.typography.bodySmall)
-            if (!done) {
+            if (!done && showAction) {
                 Spacer(Modifier.height(8.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     FilledTonalButton(onClick = onAction) { Text(action) }

@@ -26,6 +26,11 @@ android {
         targetSdk = 36
         versionCode = 4
         versionName = "2.0"
+
+        ndk {
+            // GrapheneOS devices are arm64-v8a; keep x86_64 for local emulator testing.
+            abiFilters += listOf("arm64-v8a", "x86_64")
+        }
     }
 
     signingConfigs {
@@ -83,6 +88,9 @@ dependencies {
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.material3)
     implementation(libs.kotlinx.coroutines.android)
+    // On-device Whisper (transcription), llama.cpp (summarization), and GGUF embeddings (smart search).
+    implementation(libs.llamatik.core)
 
     testImplementation(libs.junit)
+    testImplementation(libs.org.json)
 }
