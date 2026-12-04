@@ -185,7 +185,7 @@ fun RecordingsScreen(
                             modifier = Modifier.fillMaxWidth().focusRequester(focus),
                         )
                     } else {
-                        Text("Call Notes")
+                        Text("Recall")
                     }
                 },
                 actions = {
@@ -343,7 +343,7 @@ fun RecordingsScreen(
             title = { Text("Delete recording?") },
             text = {
                 Text(
-                    "Remove ${recording.title} from Call Notes? You can also delete the underlying file from Recordings/CallRecordings."
+                    "Remove ${recording.title} from Recall? You can also delete the underlying file from Recordings/CallRecordings."
                 )
             },
             confirmButton = {
