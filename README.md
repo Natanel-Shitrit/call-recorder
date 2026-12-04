@@ -78,9 +78,9 @@ person's voice ever becomes sound:
 
 ```mermaid
 flowchart LR
-    other([Other person]) --> call[Call audio inside the phone]
-    you([You]) --> call
-    call --> rec[("Recording<br/>both sides clear")]
+    other([Other person]) --> audio[Call audio inside the phone]
+    you([You]) --> audio
+    audio --> rec[("Recording<br/>both sides clear")]
 ```
 
 While a call is being recorded, the banner in the app and the recording notification say which
