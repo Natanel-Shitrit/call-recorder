@@ -1,6 +1,8 @@
 package io.github.joroizin.callrecorder.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -8,14 +10,18 @@ class RecordingMetadataTest {
 
     @Test
     fun formatsBytesAndAudioPropertiesCleanly() {
-        assertEquals("512 B", RecordingMetadataFormatter.formatBytes(512L))
+        assertEquals("512 B", RecordingMetadataFormatter.formatSizeShort(512L))
+        assertNull(RecordingMetadataFormatter.formatExactBytes(512L))
         assertEquals("1.5 KB (1,536 bytes)", RecordingMetadataFormatter.formatBytes(1536L))
-        assertEquals("2.00 MB (2,097,152 bytes)", RecordingMetadataFormatter.formatBytes(2L * 1024L * 1024L))
+        assertEquals("2.00 MB", RecordingMetadataFormatter.formatSizeShort(2L * 1024L * 1024L))
 
+        assertEquals("M4A", RecordingMetadataFormatter.formatExtension("20260315_143022.m4a"))
+        assertEquals("AAC", RecordingMetadataFormatter.formatCodecShort("audio/mp4a-latm"))
+        assertEquals("Opus", RecordingMetadataFormatter.formatCodecShort("audio/opus"))
         assertEquals("16 kHz", RecordingMetadataFormatter.formatSampleRate(16_000))
         assertEquals("44.1 kHz", RecordingMetadataFormatter.formatSampleRate(44_100))
-        assertEquals("Mono (1 ch)", RecordingMetadataFormatter.formatChannels(1))
-        assertEquals("Stereo (2 ch)", RecordingMetadataFormatter.formatChannels(2))
+        assertEquals("Mono", RecordingMetadataFormatter.formatChannels(1))
+        assertEquals("Stereo", RecordingMetadataFormatter.formatChannels(2))
         assertEquals("64 kbps", RecordingMetadataFormatter.formatBitrate(64_000))
     }
 
@@ -32,7 +38,7 @@ class RecordingMetadataTest {
     }
 
     @Test
-    fun buildsCompleteFieldsAndPlainTextSummary() {
+    fun buildsConciseFieldsWithoutRedundantNumberOrSourceUri() {
         val rec = Recording(
             id = 1L,
             uri = "content://com.android.externalstorage.documents/tree/primary%3ARecordings/document/test.m4a",
@@ -61,16 +67,16 @@ class RecordingMetadataTest {
             durationFormatter = { "01:35" },
         )
         val map = fields.associate { it.label to it.value }
-        assertEquals("20260315_143022_+15551234567.m4a", map["File name"])
+        assertEquals("20260315_143022_+15551234567.m4a", map["File"])
         assertEquals("M4A · AAC (mp4a-latm) · audio/mp4", map["Format"])
         assertEquals("48 kHz", map["Sample rate"])
-        assertEquals("Mono (1 ch)", map["Channels"])
+        assertEquals("Mono", map["Channels"])
         assertEquals("64 kbps", map["Bitrate"])
-        assertEquals("Incoming", map["Direction"])
-        assertEquals("Dana", map["Contact"])
+        assertFalse("Source URI" in map)
+        assertFalse("Number" in map)
 
         val plain = RecordingMetadataFormatter.formatAsPlainText(fields)
         assertTrue(plain.contains("Sample rate: 48 kHz"))
-        assertTrue(plain.contains("Format: M4A · AAC (mp4a-latm) · audio/mp4"))
+        assertFalse(plain.contains("content://"))
     }
 }

@@ -103,21 +103,47 @@ object RecordingMetadataReader {
     }
 }
 
-/** Pure-Kotlin formatter for displaying and copying recording metadata cleanly. */
+/** Pure-Kotlin formatter for displaying and copying concise recording metadata. */
 object RecordingMetadataFormatter {
 
-    fun formatBytes(bytes: Long): String {
+    fun formatExtension(fileName: String): String? =
+        fileName.substringAfterLast('.', "")
+            .uppercase(Locale.US)
+            .takeIf { it.isNotBlank() && it != fileName.uppercase(Locale.US) }
+
+    fun formatSizeShort(bytes: Long): String {
         if (bytes <= 0L) return "Unknown"
         val kb = 1024.0
         val mb = kb * 1024.0
         val gb = mb * 1024.0
-        val human = when {
+        return when {
             bytes >= gb -> String.format(Locale.US, "%.2f GB", bytes / gb)
             bytes >= mb -> String.format(Locale.US, "%.2f MB", bytes / mb)
             bytes >= kb -> String.format(Locale.US, "%.1f KB", bytes / kb)
             else -> "$bytes B"
         }
-        return if (bytes >= kb) "$human (${String.format(Locale.US, "%,d", bytes)} bytes)" else human
+    }
+
+    fun formatExactBytes(bytes: Long): String? =
+        if (bytes >= 1024L) "${String.format(Locale.US, "%,d", bytes)} bytes" else null
+
+    fun formatBytes(bytes: Long): String {
+        val short = formatSizeShort(bytes)
+        val exact = formatExactBytes(bytes)
+        return if (exact != null) "$short ($exact)" else short
+    }
+
+    fun formatCodecShort(codecMime: String?): String? = when (codecMime?.lowercase(Locale.US)) {
+        null, "" -> null
+        "audio/mp4a-latm" -> "AAC"
+        "audio/opus" -> "Opus"
+        "audio/vorbis" -> "Vorbis"
+        "audio/3gpp" -> "AMR-NB"
+        "audio/amr-wb" -> "AMR-WB"
+        "audio/raw" -> "PCM"
+        "audio/mpeg" -> "MP3"
+        "audio/flac" -> "FLAC"
+        else -> codecMime.removePrefix("audio/").uppercase(Locale.US)
     }
 
     fun formatCodec(codecMime: String?): String? = when (codecMime?.lowercase(Locale.US)) {
@@ -134,7 +160,7 @@ object RecordingMetadataFormatter {
     }
 
     fun formatFormatSummary(fileName: String, containerMime: String?, codecMime: String?): String {
-        val ext = fileName.substringAfterLast('.', "").uppercase(Locale.US).takeIf { it.isNotBlank() && it != fileName.uppercase(Locale.US) }
+        val ext = formatExtension(fileName)
         val codec = formatCodec(codecMime)
         val mime = containerMime?.takeIf { it.isNotBlank() && it != "audio/*" }
         return listOfNotNull(ext, codec, mime?.takeIf { it != codecMime })
@@ -150,9 +176,9 @@ object RecordingMetadataFormatter {
 
     fun formatChannels(channels: Int?): String? = when (channels) {
         null -> null
-        1 -> "Mono (1 ch)"
-        2 -> "Stereo (2 ch)"
-        else -> if (channels > 0) "$channels channels" else null
+        1 -> "Mono"
+        2 -> "Stereo"
+        else -> if (channels > 0) "${channels}ch" else null
     }
 
     fun formatBitrate(bps: Int?): String? {
@@ -167,7 +193,7 @@ object RecordingMetadataFormatter {
         dateFormatter: (Long) -> String = { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.MEDIUM).format(Date(it)) },
         durationFormatter: (Long) -> String = { DateUtils.formatElapsedTime((it / 1000L).coerceAtLeast(0L)) },
     ): List<MetadataField> = buildList {
-        add(MetadataField("File name", recording.fileName))
+        add(MetadataField("File", recording.fileName))
         add(
             MetadataField(
                 "Format",
@@ -186,17 +212,8 @@ object RecordingMetadataFormatter {
         formatBitrate(tech?.bitrateBps)?.let { add(MetadataField("Bitrate", it)) }
         add(MetadataField("Recorded", dateFormatter(recording.startedAt)))
         if (recording.lastModified > 0L && kotlin.math.abs(recording.lastModified - recording.startedAt) > 60_000L) {
-            add(MetadataField("Last modified", dateFormatter(recording.lastModified)))
+            add(MetadataField("Modified", dateFormatter(recording.lastModified)))
         }
-        val directionLabel = when (recording.direction) {
-            Direction.INCOMING -> "Incoming"
-            Direction.OUTGOING -> "Outgoing"
-            Direction.UNKNOWN -> "Unknown"
-        }
-        add(MetadataField("Direction", directionLabel))
-        recording.name?.takeIf { it.isNotBlank() }?.let { add(MetadataField("Contact", it)) }
-        recording.number?.takeIf { it.isNotBlank() }?.let { add(MetadataField("Number", it)) }
-        add(MetadataField("Source URI", recording.uri))
     }
 
     fun formatAsPlainText(fields: List<MetadataField>): String =

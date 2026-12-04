@@ -10,7 +10,15 @@ import android.text.format.DateUtils
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +28,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -27,25 +37,30 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -64,6 +79,8 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -248,7 +265,7 @@ fun RecordingsScreen(status: SetupStatus, onStatusChanged: () -> Unit, onOpenSet
     }
 
     inspectingMetadata?.let { recording ->
-        RecordingMetadataDialog(
+        RecordingMetadataSheet(
             recording = recording,
             onDismiss = { inspectingMetadata = null },
         )
@@ -382,14 +399,28 @@ private fun RecordingRow(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RecordingMetadataDialog(
+private fun RecordingMetadataSheet(
     recording: Recording,
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var tech by remember(recording.id) { mutableStateOf<AudioTechnicalMetadata?>(null) }
     var loading by remember(recording.id) { mutableStateOf(true) }
+
+    var showHeader by remember(recording.id) { mutableStateOf(false) }
+    var showGrid by remember(recording.id) { mutableStateOf(false) }
+    var showFileCard by remember(recording.id) { mutableStateOf(false) }
+
+    LaunchedEffect(recording.id) {
+        showHeader = true
+        delay(55)
+        showGrid = true
+        delay(65)
+        showFileCard = true
+    }
 
     LaunchedEffect(recording.id) {
         loading = true
@@ -400,48 +431,321 @@ private fun RecordingMetadataDialog(
     val fields = remember(recording, tech) {
         RecordingMetadataFormatter.buildFields(recording, tech)
     }
+    val effectiveDuration = tech?.durationMs ?: recording.durationMs
+    val extLabel = remember(recording.fileName) { RecordingMetadataFormatter.formatExtension(recording.fileName) }
+    val codecShort = remember(tech) { RecordingMetadataFormatter.formatCodecShort(tech?.codecMime) }
+    val directionLabel = when (recording.direction) {
+        Direction.INCOMING -> "Incoming"
+        Direction.OUTGOING -> "Outgoing"
+        Direction.UNKNOWN -> null
+    }
+    val recordedAtText = remember(recording.startedAt) {
+        java.text.DateFormat.getDateTimeInstance(
+            java.text.DateFormat.MEDIUM,
+            java.text.DateFormat.SHORT,
+        ).format(Date(recording.startedAt))
+    }
 
-    AlertDialog(
+    val enterSpec = fadeIn(tween(240)) + slideInVertically(
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow),
+        initialOffsetY = { it / 4 },
+    )
+
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = { Text("Recording metadata") },
-        text = {
-            Column(
-                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                if (loading) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                        Text("Reading audio format…", style = MaterialTheme.typography.bodySmall)
+        sheetState = sheetState,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            // Section 1: Hero header with direction icon, title, timestamp, and format badges
+            AnimatedVisibility(visible = showHeader, enter = enterSpec) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primaryContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                painter = painterResource(
+                                    when (recording.direction) {
+                                        Direction.INCOMING -> R.drawable.ic_call_in
+                                        Direction.OUTGOING -> R.drawable.ic_call_out
+                                        Direction.UNKNOWN -> R.drawable.ic_phone
+                                    }
+                                ),
+                                contentDescription = directionLabel ?: "Call",
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                text = recording.title,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = recordedAtText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (directionLabel != null) {
+                            MetadataPill(
+                                text = directionLabel,
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            )
+                        }
+                        if (extLabel != null) {
+                            MetadataPill(
+                                text = extLabel,
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            )
+                        }
+                        AnimatedVisibility(visible = codecShort != null, enter = fadeIn(tween(220))) {
+                            if (codecShort != null) {
+                                MetadataPill(
+                                    text = codecShort,
+                                    containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                )
+                            }
+                        }
                     }
                 }
-                fields.forEach { field ->
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = field.label,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
+            }
+
+            // Section 2: 2x2 Visual Metric Tiles
+            AnimatedVisibility(visible = showGrid, enter = enterSpec) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        MetadataStatTile(
+                            label = "Duration",
+                            value = formatDuration(effectiveDuration),
+                            caption = "Audio length",
+                            modifier = Modifier.weight(1f),
                         )
-                        Text(
-                            text = field.value,
-                            style = MaterialTheme.typography.bodyMedium,
+                        MetadataStatTile(
+                            label = "File size",
+                            value = RecordingMetadataFormatter.formatSizeShort(recording.sizeBytes),
+                            caption = RecordingMetadataFormatter.formatExactBytes(recording.sizeBytes) ?: "On device",
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        val bitrateText = when {
+                            loading -> "…"
+                            else -> RecordingMetadataFormatter.formatBitrate(tech?.bitrateBps) ?: "—"
+                        }
+                        val sampleRateText = when {
+                            loading -> "…"
+                            else -> RecordingMetadataFormatter.formatSampleRate(tech?.sampleRateHz) ?: "—"
+                        }
+                        val channelsCaption = when {
+                            loading -> "Inspecting…"
+                            else -> RecordingMetadataFormatter.formatChannels(tech?.channelCount) ?: "Audio stream"
+                        }
+                        MetadataStatTile(
+                            label = "Bitrate",
+                            value = bitrateText,
+                            caption = "Average rate",
+                            modifier = Modifier.weight(1f),
+                        )
+                        MetadataStatTile(
+                            label = "Sample rate",
+                            value = sampleRateText,
+                            caption = channelsCaption,
+                            modifier = Modifier.weight(1f),
                         )
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Close") }
-        },
-        dismissButton = {
-            TextButton(onClick = {
-                val plain = RecordingMetadataFormatter.formatAsPlainText(fields)
-                context.getSystemService(ClipboardManager::class.java)
-                    .setPrimaryClip(ClipData.newPlainText("Recording metadata", plain))
-                Toast.makeText(context, "Metadata copied", Toast.LENGTH_SHORT).show()
-            }) { Text("Copy") }
-        },
-    )
+
+            // Section 3: Compact File & Codec Card (no noisy URI or redundant phone number)
+            AnimatedVisibility(visible = showFileCard, enter = enterSpec) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "FILE",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = recording.fileName,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        val formatDetails = RecordingMetadataFormatter.formatFormatSummary(
+                            fileName = recording.fileName,
+                            containerMime = tech?.containerMime ?: recording.mimeType,
+                            codecMime = tech?.codecMime,
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Container & codec",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(Modifier.width(12.dp))
+                            Text(
+                                text = formatDetails,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        if (recording.lastModified > 0L &&
+                            kotlin.math.abs(recording.lastModified - recording.startedAt) > 60_000L
+                        ) {
+                            val modifiedText = remember(recording.lastModified) {
+                                java.text.DateFormat.getDateTimeInstance(
+                                    java.text.DateFormat.MEDIUM,
+                                    java.text.DateFormat.SHORT,
+                                ).format(Date(recording.lastModified))
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "Last modified",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                Text(
+                                    text = modifiedText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Action bar
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onDismiss) { Text("Close") }
+                Spacer(Modifier.width(8.dp))
+                FilledTonalButton(onClick = {
+                    val plain = RecordingMetadataFormatter.formatAsPlainText(fields)
+                    context.getSystemService(ClipboardManager::class.java)
+                        .setPrimaryClip(ClipData.newPlainText("Recording metadata", plain))
+                    Toast.makeText(context, "Metadata copied", Toast.LENGTH_SHORT).show()
+                }) { Text("Copy details") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetadataPill(
+    text: String,
+    containerColor: Color,
+    contentColor: Color,
+) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = containerColor,
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.Medium,
+            color = contentColor,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+        )
+    }
+}
+
+@Composable
+private fun MetadataStatTile(
+    label: String,
+    value: String,
+    caption: String,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = modifier,
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(2.dp))
+            AnimatedContent(
+                targetState = value,
+                transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(140)) },
+                label = "stat-$label",
+            ) { displayValue ->
+                Text(
+                    text = displayValue,
+                    style = MaterialTheme.typography.titleLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = caption,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
 }
 
 @Composable
