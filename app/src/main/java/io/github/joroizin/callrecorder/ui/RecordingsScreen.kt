@@ -1,5 +1,7 @@
 package io.github.joroizin.callrecorder.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.provider.DocumentsContract
@@ -23,9 +25,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -66,8 +71,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.joroizin.callrecorder.R
 import io.github.joroizin.callrecorder.app
+import io.github.joroizin.callrecorder.data.AudioTechnicalMetadata
 import io.github.joroizin.callrecorder.data.Direction
 import io.github.joroizin.callrecorder.data.Recording
+import io.github.joroizin.callrecorder.data.RecordingMetadataFormatter
+import io.github.joroizin.callrecorder.data.RecordingMetadataReader
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -89,6 +97,7 @@ fun RecordingsScreen(status: SetupStatus, onStatusChanged: () -> Unit, onOpenSet
     var expandedId by rememberSaveable { mutableStateOf<Long?>(null) }
     var pendingDelete by remember { mutableStateOf<Recording?>(null) }
     var pendingExport by remember { mutableStateOf<Recording?>(null) }
+    var inspectingMetadata by remember { mutableStateOf<Recording?>(null) }
 
     val player = remember { PlayerController() }
     DisposableEffect(Unit) { onDispose { player.release() } }
@@ -225,6 +234,7 @@ fun RecordingsScreen(status: SetupStatus, onStatusChanged: () -> Unit, onOpenSet
                         onToggleExpanded = {
                             expandedId = if (expandedId == recording.id) null else recording.id
                         },
+                        onShowMetadata = { inspectingMetadata = recording },
                         onShare = { shareRecording(context, recording) },
                         onExport = {
                             pendingExport = recording
@@ -235,6 +245,13 @@ fun RecordingsScreen(status: SetupStatus, onStatusChanged: () -> Unit, onOpenSet
                 }
             }
         }
+    }
+
+    inspectingMetadata?.let { recording ->
+        RecordingMetadataDialog(
+            recording = recording,
+            onDismiss = { inspectingMetadata = null },
+        )
     }
 
     pendingDelete?.let { recording ->
@@ -285,6 +302,7 @@ private fun RecordingRow(
     expanded: Boolean,
     player: PlayerController,
     onToggleExpanded: () -> Unit,
+    onShowMetadata: () -> Unit,
     onShare: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit,
@@ -335,27 +353,95 @@ private fun RecordingRow(
         AnimatedVisibility(visible = expanded) {
             Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
                 PlayerBar(recording, player)
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    TextButton(onClick = onShowMetadata) {
+                        Icon(painterResource(R.drawable.ic_info), null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Info")
+                    }
                     TextButton(onClick = onShare) {
                         Icon(painterResource(R.drawable.ic_share), null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
+                        Spacer(Modifier.width(4.dp))
                         Text("Share")
                     }
                     TextButton(onClick = onExport) {
                         Icon(painterResource(R.drawable.ic_save), null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Save copy")
+                        Spacer(Modifier.width(4.dp))
+                        Text("Save")
                     }
                     Spacer(Modifier.weight(1f))
-                    TextButton(onClick = onDelete) {
-                        Icon(painterResource(R.drawable.ic_delete), null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Delete")
+                    IconButton(onClick = onDelete) {
+                        Icon(painterResource(R.drawable.ic_delete), contentDescription = "Delete")
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun RecordingMetadataDialog(
+    recording: Recording,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    var tech by remember(recording.id) { mutableStateOf<AudioTechnicalMetadata?>(null) }
+    var loading by remember(recording.id) { mutableStateOf(true) }
+
+    LaunchedEffect(recording.id) {
+        loading = true
+        tech = withContext(Dispatchers.IO) { RecordingMetadataReader.read(context, recording) }
+        loading = false
+    }
+
+    val fields = remember(recording, tech) {
+        RecordingMetadataFormatter.buildFields(recording, tech)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Recording metadata") },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (loading) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
+                        Text("Reading audio format…", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                fields.forEach { field ->
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = field.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                        Text(
+                            text = field.value,
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("Close") }
+        },
+        dismissButton = {
+            TextButton(onClick = {
+                val plain = RecordingMetadataFormatter.formatAsPlainText(fields)
+                context.getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(ClipData.newPlainText("Recording metadata", plain))
+                Toast.makeText(context, "Metadata copied", Toast.LENGTH_SHORT).show()
+            }) { Text("Copy") }
+        },
+    )
 }
 
 @Composable
