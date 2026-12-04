@@ -148,10 +148,15 @@ private const val ASYNC_COMPUTE_THRESHOLD = 150
  */
 @Immutable
 private class CallRowVisuals(
-    val incomingPainter: Painter,
-    val outgoingPainter: Painter,
-    val unknownPainter: Painter,
-    val playingPainter: Painter,
+    // Dedicated VectorPainter per draw size so VectorPainter's internal bitmap cache
+    // never collides between different icon dimensions (e.g. 20dp avatar vs 13dp badge vs 10dp corner).
+    val incomingPainter20: Painter,
+    val outgoingPainter20: Painter,
+    val unknownPainter20: Painter,
+    val playingPainter20: Painter,
+    val incomingPainter10: Painter,
+    val outgoingPainter10: Painter,
+    val playingPainter13: Painter,
     val onPrimaryFilter: ColorFilter,
     val onPrimaryContainerFilter: ColorFilter,
     val onTertiaryFilter: ColorFilter,
@@ -183,17 +188,27 @@ private class CallRowVisuals(
 private fun rememberCallRowVisuals(): CallRowVisuals {
     val cs = MaterialTheme.colorScheme
     val ty = MaterialTheme.typography
-    val inPainter = painterResource(R.drawable.ic_call_in)
-    val outPainter = painterResource(R.drawable.ic_call_out)
-    val phonePainter = painterResource(R.drawable.ic_phone)
-    val eqPainter = painterResource(R.drawable.ic_graphic_eq)
+    val inPainter20 = painterResource(R.drawable.ic_call_in)
+    val outPainter20 = painterResource(R.drawable.ic_call_out)
+    val phonePainter20 = painterResource(R.drawable.ic_phone)
+    val eqPainter20 = painterResource(R.drawable.ic_graphic_eq)
+    val inPainter10 = painterResource(R.drawable.ic_call_in)
+    val outPainter10 = painterResource(R.drawable.ic_call_out)
+    val eqPainter13 = painterResource(R.drawable.ic_graphic_eq)
 
-    return remember(cs, ty, inPainter, outPainter, phonePainter, eqPainter) {
+    return remember(
+        cs, ty,
+        inPainter20, outPainter20, phonePainter20, eqPainter20,
+        inPainter10, outPainter10, eqPainter13,
+    ) {
         CallRowVisuals(
-            incomingPainter = inPainter,
-            outgoingPainter = outPainter,
-            unknownPainter = phonePainter,
-            playingPainter = eqPainter,
+            incomingPainter20 = inPainter20,
+            outgoingPainter20 = outPainter20,
+            unknownPainter20 = phonePainter20,
+            playingPainter20 = eqPainter20,
+            incomingPainter10 = inPainter10,
+            outgoingPainter10 = outPainter10,
+            playingPainter13 = eqPainter13,
             onPrimaryFilter = ColorFilter.tint(cs.onPrimary),
             onPrimaryContainerFilter = ColorFilter.tint(cs.onPrimaryContainer),
             onTertiaryFilter = ColorFilter.tint(cs.onTertiary),
@@ -1350,14 +1365,14 @@ private fun CallerAvatar(
         direction == Direction.OUTGOING -> visuals.onTertiaryContainerFilter
         else -> visuals.onSurfaceVariantFilter
     }
-    val dirPainter = when (direction) {
-        Direction.INCOMING -> visuals.incomingPainter
-        Direction.OUTGOING -> visuals.outgoingPainter
-        Direction.UNKNOWN -> visuals.unknownPainter
+    val dirPainter20 = when (direction) {
+        Direction.INCOMING -> visuals.incomingPainter20
+        Direction.OUTGOING -> visuals.outgoingPainter20
+        Direction.UNKNOWN -> visuals.unknownPainter20
     }
 
     if (avatarStyle == AvatarStyleOption.ICON || isPlaying) {
-        val painter = if (isPlaying) visuals.playingPainter else dirPainter
+        val painter = if (isPlaying) visuals.playingPainter20 else dirPainter20
         Spacer(
             modifier = Modifier
                 .size(42.dp)
@@ -1380,16 +1395,17 @@ private fun CallerAvatar(
         }
         val badgeColor = if (direction == Direction.INCOMING) visuals.primary else visuals.tertiary
         val badgeFilter = if (direction == Direction.INCOMING) visuals.onPrimaryFilter else visuals.onTertiaryFilter
+        val cornerPainter10 = if (direction == Direction.INCOMING) visuals.incomingPainter10 else visuals.outgoingPainter10
         Box(
             modifier = Modifier
                 .size(42.dp)
                 .drawBehind {
                     drawCircle(color = bgColor)
                     if (initials == null) {
-                        val iconPx = 19.dp.toPx()
+                        val iconPx = 20.dp.toPx()
                         val offset = (size.width - iconPx) * 0.5f
                         translate(left = offset, top = offset) {
-                            with(visuals.unknownPainter) {
+                            with(visuals.unknownPainter20) {
                                 draw(size = Size(iconPx, iconPx), colorFilter = iconFilter)
                             }
                         }
@@ -1402,7 +1418,7 @@ private fun CallerAvatar(
                         drawCircle(color = badgeColor, radius = innerR, center = center)
                         val miniPx = 10.dp.toPx()
                         translate(left = center.x - miniPx * 0.5f, top = center.y - miniPx * 0.5f) {
-                            with(dirPainter) {
+                            with(cornerPainter10) {
                                 draw(size = Size(miniPx, miniPx), colorFilter = badgeFilter)
                             }
                         }
@@ -1452,7 +1468,7 @@ private fun DurationBadge(
                 modifier = Modifier
                     .size(13.dp)
                     .drawBehind {
-                        with(visuals.playingPainter) {
+                        with(visuals.playingPainter13) {
                             draw(size = size, colorFilter = visuals.onPrimaryContainerFilter)
                         }
                     },
