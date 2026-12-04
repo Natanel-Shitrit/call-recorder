@@ -38,12 +38,9 @@ private enum class Screen { RECORDINGS, SETTINGS, DIAGNOSTICS }
 @Composable
 private fun AppRoot() {
     val context = LocalContext.current
-    val styleStore = remember(context) { UiStyleStore(context) }
-    val styleConfig by styleStore.flow.collectAsStateWithLifecycle()
     val settings by context.app.settings.flow.collectAsStateWithLifecycle()
 
     var screen by rememberSaveable { mutableStateOf(Screen.RECORDINGS) }
-    var showStylePicker by rememberSaveable { mutableStateOf(false) }
     var status by remember { mutableStateOf(readSetupStatus(context)) }
     val refresh = { status = readSetupStatus(context) }
 
@@ -56,11 +53,7 @@ private fun AppRoot() {
         onPauseOrDispose { }
     }
 
-    RecallTheme(
-        themeOption = styleConfig.themeOption,
-        appearanceOverride = styleConfig.appearanceOverride,
-        useDynamicColorSetting = settings.useDynamicColor,
-    ) {
+    RecallTheme(useDynamicColor = settings.useDynamicColor) {
         AnimatedContent(
             targetState = screen,
             transitionSpec = {
@@ -75,52 +68,35 @@ private fun AppRoot() {
             when (activeScreen) {
                 Screen.RECORDINGS -> RecordingsScreen(
                     status = status,
-                    styleConfig = styleConfig,
                     onStatusChanged = {
                         refresh()
                         if (readSetupStatus(context).hasRecordingsAccess) {
-                            context.app.syncRecordingsAsync()
+                            context.app.syncRecordingsAsync(force = true)
                         }
                     },
                     onOpenSettings = { screen = Screen.SETTINGS },
-                    onOpenStylePicker = { showStylePicker = true },
                 )
 
                 Screen.SETTINGS -> {
                     BackHandler { screen = Screen.RECORDINGS }
                     SettingsScreen(
                         status = status,
-                        styleConfig = styleConfig,
                         onStatusChanged = {
                             refresh()
                             if (readSetupStatus(context).hasRecordingsAccess) {
-                                context.app.syncRecordingsAsync()
+                                context.app.syncRecordingsAsync(force = true)
                             }
                         },
                         onBack = { screen = Screen.RECORDINGS },
                         onOpenDiagnostics = { screen = Screen.DIAGNOSTICS },
-                        onOpenStylePicker = { showStylePicker = true },
                     )
                 }
 
                 Screen.DIAGNOSTICS -> {
                     BackHandler { screen = Screen.SETTINGS }
-                    DiagnosticsScreen(
-                        styleConfig = styleConfig,
-                        onBack = { screen = Screen.SETTINGS },
-                        onOpenStylePicker = { showStylePicker = true },
-                    )
+                    DiagnosticsScreen(onBack = { screen = Screen.SETTINGS })
                 }
             }
-        }
-
-        if (showStylePicker) {
-            UiStylePickerSheet(
-                config = styleConfig,
-                onUpdate = { transform -> styleStore.update(transform) },
-                onReset = { styleStore.resetToRecommended() },
-                onDismiss = { showStylePicker = false },
-            )
         }
     }
 }

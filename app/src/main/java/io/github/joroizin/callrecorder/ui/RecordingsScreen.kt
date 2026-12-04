@@ -4,11 +4,10 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.provider.DocumentsContract
 import android.text.format.DateFormat
 import android.widget.Toast
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
@@ -22,9 +21,11 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,7 +39,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -50,9 +50,6 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
@@ -72,7 +69,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarState
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -84,7 +80,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -107,8 +102,10 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -131,32 +128,27 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Date
 
-// Pre-allocated shapes so scrolling allocates zero RoundedCornerShape objects per row.
-private val GroupSingleShape = RoundedCornerShape(20.dp)
-private val FloatingCardShape = RoundedCornerShape(18.dp)
+private val CardShape = RoundedCornerShape(18.dp)
 private val PillShape = RoundedCornerShape(999.dp)
-private val ActionPillShape = RoundedCornerShape(14.dp)
 private val MiniPlayerShape = RoundedCornerShape(22.dp)
 private val SheetTopShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
 
 private const val ASYNC_COMPUTE_THRESHOLD = 150
 
 /**
- * All painters, color filters, colors, and pre-merged TextStyles hoisted ONCE outside LazyColumn
- * so fast-flinging rows do zero painterResource() subcompositions, zero MaterialTheme lookups,
- * and zero TextStyle.merge() allocations.
+ * All painters, color filters, colors, and pre-merged TextStyles hoisted once outside LazyColumn.
+ * Dedicated VectorPainters per draw size prevent VectorPainter's bitmap cache from colliding
+ * between different icon dimensions (20dp avatar, 13dp badges, 10dp corner badge).
  */
 @Immutable
 private class CallRowVisuals(
-    // Dedicated VectorPainter per draw size so VectorPainter's internal bitmap cache
-    // never collides between different icon dimensions (e.g. 20dp avatar vs 13dp badge vs 10dp corner).
-    val incomingPainter20: Painter,
-    val outgoingPainter20: Painter,
     val unknownPainter20: Painter,
     val playingPainter20: Painter,
     val incomingPainter10: Painter,
     val outgoingPainter10: Painter,
     val playingPainter13: Painter,
+    val starPainter13: Painter,
+    val primaryFilter: ColorFilter,
     val onPrimaryFilter: ColorFilter,
     val onPrimaryContainerFilter: ColorFilter,
     val onTertiaryFilter: ColorFilter,
@@ -188,27 +180,22 @@ private class CallRowVisuals(
 private fun rememberCallRowVisuals(): CallRowVisuals {
     val cs = MaterialTheme.colorScheme
     val ty = MaterialTheme.typography
-    val inPainter20 = painterResource(R.drawable.ic_call_in)
-    val outPainter20 = painterResource(R.drawable.ic_call_out)
     val phonePainter20 = painterResource(R.drawable.ic_phone)
     val eqPainter20 = painterResource(R.drawable.ic_graphic_eq)
     val inPainter10 = painterResource(R.drawable.ic_call_in)
     val outPainter10 = painterResource(R.drawable.ic_call_out)
     val eqPainter13 = painterResource(R.drawable.ic_graphic_eq)
+    val starPainter13 = painterResource(R.drawable.ic_star_filled)
 
-    return remember(
-        cs, ty,
-        inPainter20, outPainter20, phonePainter20, eqPainter20,
-        inPainter10, outPainter10, eqPainter13,
-    ) {
+    return remember(cs, ty, phonePainter20, eqPainter20, inPainter10, outPainter10, eqPainter13, starPainter13) {
         CallRowVisuals(
-            incomingPainter20 = inPainter20,
-            outgoingPainter20 = outPainter20,
             unknownPainter20 = phonePainter20,
             playingPainter20 = eqPainter20,
             incomingPainter10 = inPainter10,
             outgoingPainter10 = outPainter10,
             playingPainter13 = eqPainter13,
+            starPainter13 = starPainter13,
+            primaryFilter = ColorFilter.tint(cs.primary),
             onPrimaryFilter = ColorFilter.tint(cs.onPrimary),
             onPrimaryContainerFilter = ColorFilter.tint(cs.onPrimaryContainer),
             onTertiaryFilter = ColorFilter.tint(cs.onTertiary),
@@ -242,52 +229,30 @@ private fun rememberCallRowVisuals(): CallRowVisuals {
 @Composable
 fun RecordingsScreen(
     status: SetupStatus,
-    styleConfig: UiStyleConfig,
     onStatusChanged: () -> Unit,
     onOpenSettings: () -> Unit,
-    onOpenStylePicker: () -> Unit,
 ) {
     val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
     val app = context.app
     val scope = rememberCoroutineScope()
-    val realRecordings by app.store.recordings.collectAsStateWithLifecycle()
+    val recordings by app.store.recordings.collectAsStateWithLifecycle()
     val settings by app.settings.flow.collectAsStateWithLifecycle()
     val scanning by app.scanning.collectAsStateWithLifecycle()
-
-    val demoRecordings = remember { mutableStateListOf<Recording>() }
-    LaunchedEffect(styleConfig.previewData) {
-        if (styleConfig.previewData == PreviewDataMode.DEMO_CALLS && demoRecordings.isEmpty()) {
-            demoRecordings.addAll(DemoRecordings.build())
-        }
-    }
-
-    val effectiveStatus = when (styleConfig.previewData) {
-        PreviewDataMode.REAL -> status
-        PreviewDataMode.DEMO_CALLS -> SetupStatus(folderSelected = true, mediaAudioGranted = true, callDetails = true)
-        PreviewDataMode.FIRST_RUN -> SetupStatus(folderSelected = false, mediaAudioGranted = false, callDetails = false)
-        PreviewDataMode.EMPTY -> SetupStatus(folderSelected = true, mediaAudioGranted = true, callDetails = true)
-    }
-    val effectiveRecordings: List<Recording> = when (styleConfig.previewData) {
-        PreviewDataMode.REAL -> realRecordings
-        PreviewDataMode.DEMO_CALLS -> demoRecordings.toList()
-        PreviewDataMode.FIRST_RUN, PreviewDataMode.EMPTY -> emptyList()
-    }
 
     var query by rememberSaveable { mutableStateOf("") }
     var searching by rememberSaveable { mutableStateOf(false) }
     var directionFilter by rememberSaveable { mutableStateOf(DirectionFilter.ALL) }
     var expandedId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var playingSheetRecording by remember { mutableStateOf<Recording?>(null) }
     var pendingDelete by remember { mutableStateOf<Recording?>(null) }
-    var pendingExport by remember { mutableStateOf<Recording?>(null) }
     var inspectingMetadata by remember { mutableStateOf<Recording?>(null) }
 
     val listState = rememberLazyListState()
     val player = remember { PlayerController() }
     DisposableEffect(Unit) { onDispose { player.release() } }
-    LaunchedEffect(effectiveRecordings) {
+    LaunchedEffect(recordings) {
         val playing = player.currentId
-        if (playing != null && effectiveRecordings.none { it.id == playing }) player.release()
+        if (playing != null && recordings.none { it.id == playing }) player.release()
     }
     LaunchedEffect(player.isPlaying) {
         while (player.isPlaying) {
@@ -295,67 +260,38 @@ fun RecordingsScreen(
             delay(150)
         }
     }
-    LaunchedEffect(styleConfig.playbackStyle) {
-        if (styleConfig.playbackStyle == PlaybackStyleOption.C_BOTTOM_SHEET) {
-            expandedId = null
-        } else {
-            playingSheetRecording = null
-        }
-    }
-
-    val exportLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.CreateDocument("audio/*")
-    ) { uri ->
-        val recording = pendingExport
-        pendingExport = null
-        if (uri != null && recording != null) {
-            if (recording.id < 0L) {
-                Toast.makeText(context, "Demo recording — export works on real files", Toast.LENGTH_SHORT).show()
-                return@rememberLauncherForActivityResult
-            }
-            scope.launch {
-                val ok = withContext(Dispatchers.IO) {
-                    runCatching {
-                        context.contentResolver.openOutputStream(uri)!!.use { out ->
-                            context.contentResolver.openInputStream(recording.contentUri)!!.use { it.copyTo(out) }
-                        }
-                    }.isSuccess
-                }
-                Toast.makeText(context, if (ok) "Copy saved" else "Could not save copy", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
 
     // Precompute formatted display items & summary stats off the per-row composition path.
-    // Small lists run synchronously (zero flicker); large lists run on Dispatchers.Default.
     val timeFormat = remember(context) { DateFormat.getTimeFormat(context) }
     val displayResult by produceState(
-        initialValue = if (effectiveRecordings.size <= ASYNC_COMPUTE_THRESHOLD) {
-            RecordingsListBuilder.buildDisplayItems(effectiveRecordings, timeFormat)
+        initialValue = if (recordings.size <= ASYNC_COMPUTE_THRESHOLD) {
+            RecordingsListBuilder.buildDisplayItems(recordings, timeFormat)
         } else {
             emptyList<RecordingDisplayItem>() to RecordingsSummaryStats()
         },
-        key1 = effectiveRecordings,
+        key1 = recordings,
         key2 = timeFormat,
     ) {
-        value = if (effectiveRecordings.size <= ASYNC_COMPUTE_THRESHOLD) {
-            RecordingsListBuilder.buildDisplayItems(effectiveRecordings, timeFormat)
+        value = if (recordings.size <= ASYNC_COMPUTE_THRESHOLD) {
+            RecordingsListBuilder.buildDisplayItems(recordings, timeFormat)
         } else {
             withContext(Dispatchers.Default) {
-                RecordingsListBuilder.buildDisplayItems(effectiveRecordings, timeFormat)
+                RecordingsListBuilder.buildDisplayItems(recordings, timeFormat)
             }
         }
     }
     val displayItems = displayResult.first
     val summaryStats = displayResult.second
 
-    LaunchedEffect(styleConfig.showFilterChips, summaryStats.hasDirections) {
-        if (!styleConfig.showFilterChips || !summaryStats.hasDirections) {
-            directionFilter = DirectionFilter.ALL
+    LaunchedEffect(summaryStats.starredCount, summaryStats.incomingCount, summaryStats.outgoingCount) {
+        when (directionFilter) {
+            DirectionFilter.STARRED -> if (summaryStats.starredCount == 0) directionFilter = DirectionFilter.ALL
+            DirectionFilter.INCOMING -> if (summaryStats.incomingCount == 0) directionFilter = DirectionFilter.ALL
+            DirectionFilter.OUTGOING -> if (summaryStats.outgoingCount == 0) directionFilter = DirectionFilter.ALL
+            DirectionFilter.ALL -> Unit
         }
     }
 
-    // Build flat LazyColumn entries (day headers + calls) in O(N), off main thread for large libraries.
     val entries by produceState(
         initialValue = if (displayItems.size <= ASYNC_COMPUTE_THRESHOLD) {
             RecordingsListBuilder.buildEntries(displayItems, query, directionFilter)
@@ -375,161 +311,94 @@ fun RecordingsScreen(
         }
     }
 
-    // Read currentId (rarely changes) without reading positionMs (changes 6-7x/sec) here.
     val currentPlayingId = player.currentId
     val isCurrentlyPlaying = player.isPlaying
-    val currentPlayingRecording = remember(effectiveRecordings, currentPlayingId) {
-        currentPlayingId?.let { id -> effectiveRecordings.firstOrNull { it.id == id } }
+    val currentPlayingRecording = remember(recordings, currentPlayingId) {
+        currentPlayingId?.let { id -> recordings.firstOrNull { it.id == id } }
     }
 
-    // Only observe listState.layoutInfo when playback is actually active + mini-player mode is enabled!
-    val showMiniPlayer by remember(
-        styleConfig.playbackStyle,
-        currentPlayingId,
-        expandedId,
-        listState,
-    ) {
+    val showMiniPlayer by remember(currentPlayingId, expandedId, listState) {
         derivedStateOf {
-            if (styleConfig.playbackStyle != PlaybackStyleOption.A_INLINE_PLUS_MINI) return@derivedStateOf false
             val id = currentPlayingId ?: return@derivedStateOf false
             if (expandedId != id) return@derivedStateOf true
             listState.layoutInfo.visibleItemsInfo.none { it.key == id }
         }
     }
 
-    val cohesiveMotion = styleConfig.motionStyle == MotionStyleOption.A_COHESIVE
     val rowVisuals = rememberCallRowVisuals()
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
-    val largeScrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
-    val compactScrollBehavior = TopAppBarDefaults.pinnedScrollBehavior()
-
-    val scaffoldModifier = when (styleConfig.topBarStyle) {
-        TopBarStyleOption.A_LARGE_COLLAPSING -> Modifier.nestedScroll(largeScrollBehavior.nestedScrollConnection)
-        TopBarStyleOption.C_COMPACT -> Modifier.nestedScroll(compactScrollBehavior.nestedScrollConnection)
-        TopBarStyleOption.B_SEARCH_PILL -> Modifier
-    }
-
-    val performRefresh = remember(styleConfig.previewData, effectiveStatus.hasRecordingsAccess) {
+    val performRefresh = remember(status.hasRecordingsAccess) {
         {
-            if (styleConfig.previewData == PreviewDataMode.REAL && effectiveStatus.hasRecordingsAccess) {
+            if (status.hasRecordingsAccess) {
                 app.syncRecordingsAsync(force = true)
-            } else if (styleConfig.previewData == PreviewDataMode.DEMO_CALLS) {
-                demoRecordings.clear()
-                demoRecordings.addAll(DemoRecordings.build())
-                Toast.makeText(context, "Demo calls refreshed", Toast.LENGTH_SHORT).show()
             }
         }
     }
 
-    // Stable per-screen callbacks so individual rows don't get new lambda allocations.
-    val onRowClick = remember(styleConfig.playbackStyle) {
+    val onRowClick = remember {
         { rec: Recording ->
-            if (styleConfig.playbackStyle == PlaybackStyleOption.C_BOTTOM_SHEET) {
-                playingSheetRecording = rec
+            expandedId = if (expandedId == rec.id) null else rec.id
+        }
+    }
+    val onRowLongClick = remember(context, haptics) {
+        { rec: Recording ->
+            val number = rec.number?.takeIf { it.isNotBlank() }
+            if (number != null) {
+                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                context.getSystemService(ClipboardManager::class.java)
+                    .setPrimaryClip(ClipData.newPlainText("Phone number", number))
+                Toast.makeText(context, "Phone number copied", Toast.LENGTH_SHORT).show()
             } else {
-                expandedId = if (expandedId == rec.id) null else rec.id
+                Toast.makeText(context, "No phone number for this recording", Toast.LENGTH_SHORT).show()
             }
+        }
+    }
+    val onCallBack = remember(context) { { rec: Recording -> dialNumber(context, rec.number) } }
+    val onToggleStar = remember(app, scope) {
+        { rec: Recording ->
+            scope.launch(Dispatchers.IO) {
+                app.store.setStarred(rec.id, !rec.starred)
+            }
+            Unit
         }
     }
     val onShowMetadata = remember { { rec: Recording -> inspectingMetadata = rec } }
-    val onShare = remember(context) {
-        { rec: Recording ->
-            if (rec.id < 0L) {
-                Toast.makeText(context, "Demo recording — share works on real files", Toast.LENGTH_SHORT).show()
-            } else {
-                shareRecording(context, rec)
-            }
-        }
-    }
-    val onExport = remember(exportLauncher) {
-        { rec: Recording ->
-            pendingExport = rec
-            exportLauncher.launch(rec.fileName)
-        }
-    }
+    val onShare = remember(context) { { rec: Recording -> shareRecording(context, rec) } }
     val onDelete = remember { { rec: Recording -> pendingDelete = rec } }
 
     Scaffold(
-        modifier = scaffoldModifier,
+        modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
-            when (styleConfig.topBarStyle) {
-                TopBarStyleOption.A_LARGE_COLLAPSING -> {
-                    LargeTopAppBar(
-                        scrollBehavior = largeScrollBehavior,
-                        title = {
-                            if (searching) {
-                                TopBarSearchPill(
-                                    query = query,
-                                    onQueryChange = { query = it },
-                                    onClose = { searching = false; query = "" },
-                                )
-                            } else {
-                                CollapsingRecallTitle(
-                                    subtitle = summaryStats.headerSubtitle,
-                                    topAppBarState = largeScrollBehavior.state,
-                                )
+            LargeTopAppBar(
+                scrollBehavior = scrollBehavior,
+                title = {
+                    if (searching) {
+                        TopBarSearchPill(
+                            query = query,
+                            onQueryChange = { query = it },
+                            onClose = { searching = false; query = "" },
+                        )
+                    } else {
+                        CollapsingRecallTitle(
+                            subtitle = summaryStats.headerSubtitle,
+                            topAppBarState = scrollBehavior.state,
+                        )
+                    }
+                },
+                actions = {
+                    if (!searching) {
+                        if (recordings.isNotEmpty()) {
+                            IconButton(onClick = { searching = true }) {
+                                Icon(painterResource(R.drawable.ic_search), contentDescription = "Search")
                             }
-                        },
-                        actions = {
-                            if (!searching) {
-                                if (effectiveRecordings.isNotEmpty()) {
-                                    IconButton(onClick = { searching = true }) {
-                                        Icon(painterResource(R.drawable.ic_search), contentDescription = "Search")
-                                    }
-                                }
-                                IconButton(onClick = onOpenStylePicker) {
-                                    Icon(painterResource(R.drawable.ic_tune), contentDescription = "UI Style Playground")
-                                }
-                                IconButton(onClick = onOpenSettings) {
-                                    Icon(painterResource(R.drawable.ic_settings), contentDescription = "Settings")
-                                }
-                            }
-                        },
-                    )
-                }
-
-                TopBarStyleOption.B_SEARCH_PILL -> {
-                    AlwaysVisibleSearchPillHeader(
-                        query = query,
-                        onQueryChange = { query = it },
-                        subtitle = summaryStats.headerSubtitle,
-                        onOpenStylePicker = onOpenStylePicker,
-                        onOpenSettings = onOpenSettings,
-                    )
-                }
-
-                TopBarStyleOption.C_COMPACT -> {
-                    TopAppBar(
-                        scrollBehavior = compactScrollBehavior,
-                        title = {
-                            if (searching) {
-                                TopBarSearchPill(
-                                    query = query,
-                                    onQueryChange = { query = it },
-                                    onClose = { searching = false; query = "" },
-                                )
-                            } else {
-                                Text("Recall")
-                            }
-                        },
-                        actions = {
-                            if (!searching) {
-                                if (effectiveRecordings.isNotEmpty()) {
-                                    IconButton(onClick = { searching = true }) {
-                                        Icon(painterResource(R.drawable.ic_search), contentDescription = "Search")
-                                    }
-                                }
-                                IconButton(onClick = onOpenStylePicker) {
-                                    Icon(painterResource(R.drawable.ic_tune), contentDescription = "UI Style Playground")
-                                }
-                                IconButton(onClick = onOpenSettings) {
-                                    Icon(painterResource(R.drawable.ic_settings), contentDescription = "Settings")
-                                }
-                            }
-                        },
-                    )
-                }
-            }
+                        }
+                        IconButton(onClick = onOpenSettings) {
+                            Icon(painterResource(R.drawable.ic_settings), contentDescription = "Settings")
+                        }
+                    }
+                },
+            )
         },
     ) { padding ->
         Box(
@@ -542,10 +411,8 @@ fun RecordingsScreen(
                 onRefresh = performRefresh,
                 modifier = Modifier.fillMaxSize(),
             ) {
-                val showSetup = !effectiveStatus.ready || (!effectiveStatus.complete && !settings.hideSetupHints)
-                val suppressEmptyForHero = styleConfig.setupEmptyStyle == SetupEmptyOption.A_WELCOME_HERO &&
-                    !effectiveStatus.ready
-                val isInlinePlayback = styleConfig.playbackStyle != PlaybackStyleOption.C_BOTTOM_SHEET
+                val showSetup = !status.ready || (!status.complete && !settings.hideSetupHints)
+                val preparingLargeList = recordings.isNotEmpty() && displayItems.isEmpty()
 
                 LazyColumn(
                     state = listState,
@@ -561,11 +428,12 @@ fun RecordingsScreen(
                         }
                     }
 
-                    if (styleConfig.showFilterChips && summaryStats.hasDirections) {
+                    if (summaryStats.hasFilterChips) {
                         item(key = "filters", contentType = "filters") {
                             DirectionFilterRow(
                                 selected = directionFilter,
                                 totalCount = summaryStats.totalCount,
+                                starredCount = summaryStats.starredCount,
                                 incomingCount = summaryStats.incomingCount,
                                 outgoingCount = summaryStats.outgoingCount,
                                 onSelect = { directionFilter = it },
@@ -575,15 +443,15 @@ fun RecordingsScreen(
 
                     if (showSetup) {
                         item(key = "setup", contentType = "setup") {
-                            if (styleConfig.setupEmptyStyle == SetupEmptyOption.A_WELCOME_HERO && !effectiveStatus.ready) {
+                            if (!status.ready) {
                                 WelcomeHeroSetupCard(
-                                    status = effectiveStatus,
+                                    status = status,
                                     onStatusChanged = onStatusChanged,
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                                 )
                             } else {
                                 SetupCard(
-                                    status = effectiveStatus,
+                                    status = status,
                                     onStatusChanged = onStatusChanged,
                                     showCompleted = false,
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -593,28 +461,22 @@ fun RecordingsScreen(
                         }
                     }
 
-                    val preparingLargeList = effectiveRecordings.isNotEmpty() && displayItems.isEmpty()
-                    if (entries.isEmpty() && !suppressEmptyForHero && !preparingLargeList) {
+                    if (entries.isEmpty() && status.ready && !preparingLargeList) {
                         item(key = "empty", contentType = "empty") {
                             when {
-                                effectiveRecordings.isNotEmpty() && query.isNotBlank() -> IllustratedEmptyState(
+                                recordings.isNotEmpty() && query.isNotBlank() -> IllustratedEmptyState(
                                     iconRes = R.drawable.ic_search,
                                     title = "No matching calls",
                                     subtitle = "Nothing matched “${query.trim()}”.",
                                     actionLabel = "Clear search",
                                     onAction = { query = ""; searching = false },
                                 )
-                                effectiveRecordings.isNotEmpty() && directionFilter != DirectionFilter.ALL -> IllustratedEmptyState(
+                                recordings.isNotEmpty() && directionFilter != DirectionFilter.ALL -> IllustratedEmptyState(
                                     iconRes = R.drawable.ic_phone,
                                     title = "No ${directionFilter.label.lowercase()} calls",
                                     subtitle = "Switch back to All to see your other recordings.",
                                     actionLabel = "Show all calls",
                                     onAction = { directionFilter = DirectionFilter.ALL },
-                                )
-                                !effectiveStatus.ready -> IllustratedEmptyState(
-                                    iconRes = R.drawable.ic_folder,
-                                    title = "No folder connected",
-                                    subtitle = "Connect Recordings/CallRecordings above to load your GrapheneOS calls.",
                                 )
                                 scanning -> IllustratedEmptyState(
                                     iconRes = R.drawable.ic_refresh,
@@ -644,8 +506,7 @@ fun RecordingsScreen(
                             when (entry) {
                                 is RecordingsListEntry.DayHeader -> "day"
                                 is RecordingsListEntry.CallItem -> {
-                                    if (isInlinePlayback && expandedId == entry.item.recording.id) "call_expanded"
-                                    else "call"
+                                    if (expandedId == entry.item.recording.id) "call_expanded" else "call"
                                 }
                             }
                         },
@@ -661,7 +522,7 @@ fun RecordingsScreen(
 
                             is RecordingsListEntry.CallItem -> {
                                 val rec = entry.item.recording
-                                val isExpanded = isInlinePlayback && expandedId == rec.id
+                                val isExpanded = expandedId == rec.id
                                 val isPlayingRow = currentPlayingId == rec.id && isCurrentlyPlaying
 
                                 RecordingRow(
@@ -670,20 +531,18 @@ fun RecordingsScreen(
                                     isPlaying = isPlayingRow,
                                     isFirstInGroup = entry.isFirstInGroup,
                                     isLastInGroup = entry.isLastInGroup,
-                                    listStyle = styleConfig.listStyle,
-                                    avatarStyle = styleConfig.avatarStyle,
-                                    cohesiveMotion = cohesiveMotion,
                                     visuals = rowVisuals,
                                     onRowClick = onRowClick,
+                                    onRowLongClick = onRowLongClick,
                                     expandedContent = if (isExpanded) {
                                         {
                                             ExpandedCallControls(
                                                 recording = rec,
                                                 player = player,
-                                                cohesiveMotion = cohesiveMotion,
+                                                onCallBack = onCallBack,
+                                                onToggleStar = onToggleStar,
                                                 onShowMetadata = onShowMetadata,
                                                 onShare = onShare,
-                                                onExport = onExport,
                                                 onDelete = onDelete,
                                             )
                                         }
@@ -695,18 +554,13 @@ fun RecordingsScreen(
                 }
             }
 
-            // Floating bottom mini-player (Option 4A)
             AnimatedVisibility(
                 visible = showMiniPlayer && currentPlayingRecording != null,
-                enter = if (cohesiveMotion) {
-                    fadeIn(tween(180)) + slideInVertically(
-                        animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
-                        initialOffsetY = { it },
-                    )
-                } else fadeIn(tween(80)),
-                exit = if (cohesiveMotion) {
-                    fadeOut(tween(140)) + slideOutVertically(targetOffsetY = { it })
-                } else fadeOut(tween(80)),
+                enter = fadeIn(tween(180)) + slideInVertically(
+                    animationSpec = spring(dampingRatio = 0.85f, stiffness = Spring.StiffnessMediumLow),
+                    initialOffsetY = { it },
+                ),
+                exit = fadeOut(tween(140)) + slideOutVertically(targetOffsetY = { it }),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .navigationBarsPadding()
@@ -716,7 +570,6 @@ fun RecordingsScreen(
                     FloatingMiniPlayer(
                         recording = playingRec,
                         player = player,
-                        cohesiveMotion = cohesiveMotion,
                         onOpenRow = {
                             expandedId = playingRec.id
                             val targetIdx = entries.indexOfFirst {
@@ -733,28 +586,6 @@ fun RecordingsScreen(
         }
     }
 
-    // Option 4C — Dedicated Now-Playing Bottom Sheet
-    playingSheetRecording?.let { recording ->
-        NowPlayingBottomSheet(
-            recording = recording,
-            player = player,
-            visuals = rowVisuals,
-            cohesiveMotion = cohesiveMotion,
-            onDismiss = { playingSheetRecording = null },
-            onShowMetadata = {
-                playingSheetRecording = null
-                inspectingMetadata = recording
-            },
-            onShare = { onShare(recording) },
-            onExport = { onExport(recording) },
-            onDelete = {
-                playingSheetRecording = null
-                pendingDelete = recording
-            },
-        )
-    }
-
-    // Metadata Info Sheet
     inspectingMetadata?.let { recording ->
         RecordingMetadataSheet(
             recording = recording,
@@ -762,54 +593,27 @@ fun RecordingsScreen(
         )
     }
 
-    // Delete Confirmation (Option 5A Bottom Sheet vs Option 5B Polished AlertDialog)
     pendingDelete?.let { recording ->
-        val performDeleteFile = {
-            if (player.currentId == recording.id) player.release()
-            if (recording.id < 0L) {
-                demoRecordings.removeAll { it.id == recording.id }
-                Toast.makeText(context, "Removed demo recording", Toast.LENGTH_SHORT).show()
-            } else {
+        DeleteRecordingBottomSheet(
+            recording = recording,
+            onDeleteFile = {
+                if (player.currentId == recording.id) player.release()
                 scope.launch(Dispatchers.IO) {
                     runCatching { DocumentsContract.deleteDocument(context.contentResolver, recording.contentUri) }
                     app.store.delete(recording.id)
                 }
-            }
-            pendingDelete = null
-        }
-        val performRemoveOnly = {
-            if (player.currentId == recording.id) player.release()
-            if (recording.id < 0L) {
-                demoRecordings.removeAll { it.id == recording.id }
-                Toast.makeText(context, "Removed demo recording", Toast.LENGTH_SHORT).show()
-            } else {
+                pendingDelete = null
+            },
+            onRemoveOnly = {
+                if (player.currentId == recording.id) player.release()
                 app.store.delete(recording.id)
-            }
-            pendingDelete = null
-        }
-
-        if (styleConfig.actionsDeleteStyle == ActionsDeleteOption.A_STRIP_AND_SHEET) {
-            DeleteRecordingBottomSheet(
-                recording = recording,
-                onDeleteFile = performDeleteFile,
-                onRemoveOnly = performRemoveOnly,
-                onDismiss = { pendingDelete = null },
-            )
-        } else {
-            PolishedDeleteDialog(
-                recording = recording,
-                onDeleteFile = performDeleteFile,
-                onRemoveOnly = performRemoveOnly,
-                onDismiss = { pendingDelete = null },
-            )
-        }
+                pendingDelete = null
+            },
+            onDismiss = { pendingDelete = null },
+        )
     }
 }
 
-/**
- * Isolates reading `topAppBarState.collapsedFraction` inside draw-phase `graphicsLayer`
- * so scrolling the collapsing LargeTopAppBar triggers zero recompositions.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CollapsingRecallTitle(
@@ -922,89 +726,10 @@ private fun TopBarSearchPill(
 }
 
 @Composable
-private fun AlwaysVisibleSearchPillHeader(
-    query: String,
-    onQueryChange: (String) -> Unit,
-    subtitle: String?,
-    onOpenStylePicker: () -> Unit,
-    onOpenSettings: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Surface(
-            shape = PillShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(52.dp),
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(start = 16.dp, end = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ic_search),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                )
-                Spacer(Modifier.width(12.dp))
-                Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    if (query.isEmpty()) {
-                        Text(
-                            text = "Search Recall…",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    BasicTextField(
-                        value = query,
-                        onValueChange = onQueryChange,
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(
-                            color = MaterialTheme.colorScheme.onSurface,
-                        ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-                if (query.isNotEmpty()) {
-                    IconButton(onClick = { onQueryChange("") }) {
-                        Icon(painterResource(R.drawable.ic_close), contentDescription = "Clear search")
-                    }
-                } else {
-                    IconButton(onClick = onOpenStylePicker) {
-                        Icon(painterResource(R.drawable.ic_tune), contentDescription = "UI Style Playground")
-                    }
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(painterResource(R.drawable.ic_settings), contentDescription = "Settings")
-                    }
-                }
-            }
-        }
-        if (subtitle != null) {
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(start = 12.dp),
-            )
-        }
-    }
-}
-
-@Composable
 private fun DirectionFilterRow(
     selected: DirectionFilter,
     totalCount: Int,
+    starredCount: Int,
     incomingCount: Int,
     outgoingCount: Int,
     onSelect: (DirectionFilter) -> Unit,
@@ -1025,6 +750,25 @@ private fun DirectionFilterRow(
                 selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
             ),
         )
+        if (starredCount > 0) {
+            FilterChip(
+                selected = selected == DirectionFilter.STARRED,
+                onClick = { onSelect(DirectionFilter.STARRED) },
+                leadingIcon = {
+                    Icon(
+                        painter = painterResource(R.drawable.ic_star_filled),
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp),
+                    )
+                },
+                label = { Text("Starred ($starredCount)") },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                ),
+            )
+        }
         if (incomingCount > 0) {
             FilterChip(
                 selected = selected == DirectionFilter.INCOMING,
@@ -1117,12 +861,13 @@ private fun IllustratedEmptyState(
 }
 
 /**
- * Minimal-node, zero-clip, skippable call row built for locked 60/120fps fast flinging:
- * - Zero painterResource() / VectorPainter subcompositions per row (shared hoisted Painters)
+ * Minimal-node, zero-clip, skippable grouped-card call row:
+ * - Zero painterResource() / VectorPainter subcompositions per row
  * - Zero MaterialTheme / CompositionLocal / TextStyle.merge() reads per row (direct BasicText)
  * - Zero .clip() outline layers & zero HorizontalDivider child nodes (drawn in drawBehind)
- * - Fixed 66.dp header height for fast O(1) measurement
+ * - Tap to expand player; long-press to copy phone number
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RecordingRow(
     item: RecordingDisplayItem,
@@ -1130,63 +875,48 @@ private fun RecordingRow(
     isPlaying: Boolean,
     isFirstInGroup: Boolean,
     isLastInGroup: Boolean,
-    listStyle: ListStyleOption,
-    avatarStyle: AvatarStyleOption,
-    cohesiveMotion: Boolean,
     visuals: CallRowVisuals,
     onRowClick: (Recording) -> Unit,
+    onRowLongClick: (Recording) -> Unit,
     expandedContent: (@Composable () -> Unit)?,
 ) {
-    val containerColor = when (listStyle) {
-        ListStyleOption.A_GROUPED_CARDS, ListStyleOption.B_FLOATING_CARDS ->
-            if (expanded || isPlaying) visuals.surfaceContainerHigh else visuals.surfaceContainerLow
-        ListStyleOption.C_MINIMAL_FLAT ->
-            if (expanded || isPlaying) visuals.surfaceContainerLow else Color.Transparent
-    }
-    val drawDivider = !isLastInGroup && listStyle != ListStyleOption.B_FLOATING_CARDS
+    val containerColor = if (expanded || isPlaying) visuals.surfaceContainerHigh else visuals.surfaceContainerLow
 
-    val outerModifier = when (listStyle) {
-        ListStyleOption.A_GROUPED_CARDS -> Modifier.fillMaxWidth().padding(horizontal = 16.dp)
-        ListStyleOption.B_FLOATING_CARDS -> Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
-        ListStyleOption.C_MINIMAL_FLAT ->
-            if (expanded || isPlaying) Modifier.fillMaxWidth().padding(horizontal = 8.dp) else Modifier.fillMaxWidth()
-    }
-
-    val backgroundModifier = outerModifier.drawBehind {
-        if (containerColor != Color.Transparent) {
-            drawRowCardBackground(
+    val backgroundModifier = Modifier
+        .fillMaxWidth()
+        .padding(horizontal = 16.dp)
+        .drawBehind {
+            drawGroupedCardBackground(
                 color = containerColor,
-                listStyle = listStyle,
                 isFirstInGroup = isFirstInGroup,
                 isLastInGroup = isLastInGroup,
-                highlighted = expanded || isPlaying,
             )
+            if (!isLastInGroup) {
+                val stroke = 1.dp.toPx()
+                val y = size.height - stroke * 0.5f
+                drawLine(
+                    color = visuals.dividerColor,
+                    start = Offset(70.dp.toPx(), y),
+                    end = Offset(size.width - 16.dp.toPx(), y),
+                    strokeWidth = stroke,
+                )
+            }
         }
-        if (drawDivider) {
-            val stroke = 1.dp.toPx()
-            val y = size.height - stroke * 0.5f
-            drawLine(
-                color = visuals.dividerColor,
-                start = Offset(70.dp.toPx(), y),
-                end = Offset(size.width - 16.dp.toPx(), y),
-                strokeWidth = stroke,
-            )
-        }
-    }
 
     if (expandedContent == null) {
-        // Collapsed fast path: single Row with only 4 leaf children (no outer Column)
         Row(
             modifier = backgroundModifier
                 .height(66.dp)
-                .clickable { onRowClick(item.recording) }
+                .combinedClickable(
+                    onClick = { onRowClick(item.recording) },
+                    onLongClick = { onRowLongClick(item.recording) },
+                )
                 .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             CallerAvatar(
                 direction = item.recording.direction,
                 initials = item.initials,
-                avatarStyle = avatarStyle,
                 isPlaying = isPlaying,
                 visuals = visuals,
             )
@@ -1209,6 +939,18 @@ private fun RecordingRow(
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
+            if (item.recording.starred) {
+                Spacer(
+                    modifier = Modifier
+                        .padding(end = 6.dp)
+                        .size(13.dp)
+                        .drawBehind {
+                            with(visuals.starPainter13) {
+                                draw(size = size, colorFilter = visuals.primaryFilter)
+                            }
+                        },
+                )
+            }
             DurationBadge(
                 durationText = item.durationText,
                 isPlaying = isPlaying,
@@ -1216,26 +958,25 @@ private fun RecordingRow(
             )
         }
     } else {
-        // Expanded path (at most 1 row on screen at a time)
-        val expandedMod = if (cohesiveMotion) {
-            backgroundModifier.animateContentSize(
+        Column(
+            modifier = backgroundModifier.animateContentSize(
                 animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
-            )
-        } else backgroundModifier
-
-        Column(modifier = expandedMod) {
+            ),
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(66.dp)
-                    .clickable { onRowClick(item.recording) }
+                    .combinedClickable(
+                        onClick = { onRowClick(item.recording) },
+                        onLongClick = { onRowLongClick(item.recording) },
+                    )
                     .padding(horizontal = 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 CallerAvatar(
                     direction = item.recording.direction,
                     initials = item.initials,
-                    avatarStyle = avatarStyle,
                     isPlaying = isPlaying,
                     visuals = visuals,
                 )
@@ -1258,6 +999,18 @@ private fun RecordingRow(
                         modifier = Modifier.padding(top = 2.dp),
                     )
                 }
+                if (item.recording.starred) {
+                    Spacer(
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .size(13.dp)
+                            .drawBehind {
+                                with(visuals.starPainter13) {
+                                    draw(size = size, colorFilter = visuals.primaryFilter)
+                                }
+                            },
+                    )
+                }
                 DurationBadge(
                     durationText = item.durationText,
                     isPlaying = isPlaying,
@@ -1269,47 +1022,28 @@ private fun RecordingRow(
     }
 }
 
-/** Draws card background with zero Path/Shape allocations and zero hardware outline clipping. */
-private fun DrawScope.drawRowCardBackground(
+private fun DrawScope.drawGroupedCardBackground(
     color: Color,
-    listStyle: ListStyleOption,
     isFirstInGroup: Boolean,
     isLastInGroup: Boolean,
-    highlighted: Boolean,
 ) {
-    when (listStyle) {
-        ListStyleOption.A_GROUPED_CARDS -> {
-            val r = 20.dp.toPx()
-            when {
-                isFirstInGroup && isLastInGroup -> {
-                    drawRoundRect(color = color, cornerRadius = CornerRadius(r, r))
-                }
-                isFirstInGroup -> {
-                    drawRoundRect(color = color, cornerRadius = CornerRadius(r, r))
-                    val fillH = (size.height - r).coerceAtLeast(0f)
-                    if (fillH > 0f) drawRect(color = color, topLeft = Offset(0f, r), size = Size(size.width, fillH))
-                }
-                isLastInGroup -> {
-                    drawRoundRect(color = color, cornerRadius = CornerRadius(r, r))
-                    val fillH = (size.height - r).coerceAtLeast(0f)
-                    if (fillH > 0f) drawRect(color = color, topLeft = Offset.Zero, size = Size(size.width, fillH))
-                }
-                else -> {
-                    drawRect(color = color)
-                }
-            }
-        }
-        ListStyleOption.B_FLOATING_CARDS -> {
-            val r = 18.dp.toPx()
+    val r = 20.dp.toPx()
+    when {
+        isFirstInGroup && isLastInGroup -> {
             drawRoundRect(color = color, cornerRadius = CornerRadius(r, r))
         }
-        ListStyleOption.C_MINIMAL_FLAT -> {
-            if (highlighted) {
-                val r = 16.dp.toPx()
-                drawRoundRect(color = color, cornerRadius = CornerRadius(r, r))
-            } else {
-                drawRect(color = color)
-            }
+        isFirstInGroup -> {
+            drawRoundRect(color = color, cornerRadius = CornerRadius(r, r))
+            val fillH = (size.height - r).coerceAtLeast(0f)
+            if (fillH > 0f) drawRect(color = color, topLeft = Offset(0f, r), size = Size(size.width, fillH))
+        }
+        isLastInGroup -> {
+            drawRoundRect(color = color, cornerRadius = CornerRadius(r, r))
+            val fillH = (size.height - r).coerceAtLeast(0f)
+            if (fillH > 0f) drawRect(color = color, topLeft = Offset.Zero, size = Size(size.width, fillH))
+        }
+        else -> {
+            drawRect(color = color)
         }
     }
 }
@@ -1318,10 +1052,10 @@ private fun DrawScope.drawRowCardBackground(
 private fun ExpandedCallControls(
     recording: Recording,
     player: PlayerController,
-    cohesiveMotion: Boolean,
+    onCallBack: (Recording) -> Unit,
+    onToggleStar: (Recording) -> Unit,
     onShowMetadata: (Recording) -> Unit,
     onShare: (Recording) -> Unit,
-    onExport: (Recording) -> Unit,
     onDelete: (Recording) -> Unit,
 ) {
     Column(
@@ -1331,15 +1065,14 @@ private fun ExpandedCallControls(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-        SpaciousPlayerBar(
-            recording = recording,
-            player = player,
-            cohesiveMotion = cohesiveMotion,
-        )
-        TonalActionStrip(
+        SpaciousPlayerBar(recording = recording, player = player)
+        IconActionStrip(
+            hasPhoneNumber = !recording.number.isNullOrBlank(),
+            starred = recording.starred,
+            onCallBack = { onCallBack(recording) },
+            onToggleStar = { onToggleStar(recording) },
             onShowMetadata = { onShowMetadata(recording) },
             onShare = { onShare(recording) },
-            onExport = { onExport(recording) },
             onDelete = { onDelete(recording) },
         )
     }
@@ -1349,7 +1082,6 @@ private fun ExpandedCallControls(
 private fun CallerAvatar(
     direction: Direction,
     initials: String?,
-    avatarStyle: AvatarStyleOption,
     isPlaying: Boolean,
     visuals: CallRowVisuals,
 ) {
@@ -1365,14 +1097,8 @@ private fun CallerAvatar(
         direction == Direction.OUTGOING -> visuals.onTertiaryContainerFilter
         else -> visuals.onSurfaceVariantFilter
     }
-    val dirPainter20 = when (direction) {
-        Direction.INCOMING -> visuals.incomingPainter20
-        Direction.OUTGOING -> visuals.outgoingPainter20
-        Direction.UNKNOWN -> visuals.unknownPainter20
-    }
 
-    if (avatarStyle == AvatarStyleOption.ICON || isPlaying) {
-        val painter = if (isPlaying) visuals.playingPainter20 else dirPainter20
+    if (isPlaying) {
         Spacer(
             modifier = Modifier
                 .size(42.dp)
@@ -1381,7 +1107,7 @@ private fun CallerAvatar(
                     val iconPx = 20.dp.toPx()
                     val offset = (size.width - iconPx) * 0.5f
                     translate(left = offset, top = offset) {
-                        with(painter) {
+                        with(visuals.playingPainter20) {
                             draw(size = Size(iconPx, iconPx), colorFilter = iconFilter)
                         }
                     }
@@ -1396,6 +1122,7 @@ private fun CallerAvatar(
         val badgeColor = if (direction == Direction.INCOMING) visuals.primary else visuals.tertiary
         val badgeFilter = if (direction == Direction.INCOMING) visuals.onPrimaryFilter else visuals.onTertiaryFilter
         val cornerPainter10 = if (direction == Direction.INCOMING) visuals.incomingPainter10 else visuals.outgoingPainter10
+
         Box(
             modifier = Modifier
                 .size(42.dp)
@@ -1441,7 +1168,6 @@ private fun DurationBadge(
 ) {
     val bgColor = if (isPlaying) visuals.primaryContainer else visuals.badgeBg
     if (!isPlaying) {
-        // Collapsed fast path: single BasicText leaf node with pill drawn behind (zero Row, zero clip)
         BasicText(
             text = durationText,
             style = visuals.durationStyle,
@@ -1486,7 +1212,6 @@ private fun DurationBadge(
 private fun SpaciousPlayerBar(
     recording: Recording,
     player: PlayerController,
-    cohesiveMotion: Boolean,
 ) {
     val context = LocalContext.current
     val isCurrent = player.currentId == recording.id
@@ -1517,7 +1242,7 @@ private fun SpaciousPlayerBar(
                 if (isCurrent) {
                     player.seekTo(recording.id, targetMs)
                 } else {
-                    player.playFrom(context, recording.id, recording.contentUri, targetMs, recording.durationMs)
+                    player.playFrom(context, recording.id, recording.contentUri, targetMs)
                 }
                 dragging = false
             },
@@ -1570,9 +1295,7 @@ private fun SpaciousPlayerBar(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 FilledTonalIconButton(
-                    onClick = {
-                        player.skipBy(context, recording.id, recording.contentUri, -10_000, recording.durationMs)
-                    },
+                    onClick = { player.skipBy(context, recording.id, recording.contentUri, -10_000) },
                     modifier = Modifier.size(40.dp),
                 ) {
                     Icon(
@@ -1583,37 +1306,27 @@ private fun SpaciousPlayerBar(
                 }
 
                 FilledIconButton(
-                    onClick = { player.toggle(context, recording.id, recording.contentUri, recording.durationMs) },
+                    onClick = { player.toggle(context, recording.id, recording.contentUri) },
                     modifier = Modifier.size(50.dp),
                 ) {
-                    if (cohesiveMotion) {
-                        AnimatedContent(
-                            targetState = playing,
-                            transitionSpec = {
-                                (fadeIn(tween(140)) + scaleIn(initialScale = 0.85f, animationSpec = tween(140))) togetherWith
-                                    (fadeOut(tween(100)) + scaleOut(targetScale = 0.85f, animationSpec = tween(100)))
-                            },
-                            label = "play-pause",
-                        ) { isNowPlaying ->
-                            Icon(
-                                painter = painterResource(if (isNowPlaying) R.drawable.ic_pause else R.drawable.ic_play),
-                                contentDescription = if (isNowPlaying) "Pause" else "Play",
-                                modifier = Modifier.size(26.dp),
-                            )
-                        }
-                    } else {
+                    AnimatedContent(
+                        targetState = playing,
+                        transitionSpec = {
+                            (fadeIn(tween(140)) + scaleIn(initialScale = 0.85f, animationSpec = tween(140))) togetherWith
+                                (fadeOut(tween(100)) + scaleOut(targetScale = 0.85f, animationSpec = tween(100)))
+                        },
+                        label = "play-pause",
+                    ) { isNowPlaying ->
                         Icon(
-                            painter = painterResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play),
-                            contentDescription = if (playing) "Pause" else "Play",
+                            painter = painterResource(if (isNowPlaying) R.drawable.ic_pause else R.drawable.ic_play),
+                            contentDescription = if (isNowPlaying) "Pause" else "Play",
                             modifier = Modifier.size(26.dp),
                         )
                     }
                 }
 
                 FilledTonalIconButton(
-                    onClick = {
-                        player.skipBy(context, recording.id, recording.contentUri, 10_000, recording.durationMs)
-                    },
+                    onClick = { player.skipBy(context, recording.id, recording.contentUri, 10_000) },
                     modifier = Modifier.size(40.dp),
                 ) {
                     Icon(
@@ -1630,37 +1343,80 @@ private fun SpaciousPlayerBar(
 }
 
 @Composable
-private fun TonalActionStrip(
+private fun IconActionStrip(
+    hasPhoneNumber: Boolean,
+    starred: Boolean,
+    onCallBack: () -> Unit,
+    onToggleStar: () -> Unit,
     onShowMetadata: () -> Unit,
     onShare: () -> Unit,
-    onExport: () -> Unit,
     onDelete: () -> Unit,
 ) {
+    val neutralColors = IconButtonDefaults.iconButtonColors(
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.8f),
+        contentColor = MaterialTheme.colorScheme.onSurface,
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        ActionPillButton(
-            iconRes = R.drawable.ic_info,
-            label = "Info",
+        if (hasPhoneNumber) {
+            IconButton(
+                onClick = onCallBack,
+                colors = neutralColors,
+                modifier = Modifier.size(40.dp),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_phone),
+                    contentDescription = "Call back",
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+        }
+        IconButton(
+            onClick = onToggleStar,
+            colors = if (starred) {
+                IconButtonDefaults.iconButtonColors(
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+            } else {
+                neutralColors
+            },
+            modifier = Modifier.size(40.dp),
+        ) {
+            Icon(
+                painter = painterResource(if (starred) R.drawable.ic_star_filled else R.drawable.ic_star_outline),
+                contentDescription = if (starred) "Unstar" else "Star",
+                modifier = Modifier.size(19.dp),
+            )
+        }
+        IconButton(
             onClick = onShowMetadata,
-            modifier = Modifier.weight(1f),
-        )
-        ActionPillButton(
-            iconRes = R.drawable.ic_share,
-            label = "Share",
+            colors = neutralColors,
+            modifier = Modifier.size(40.dp),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_info),
+                contentDescription = "Recording info",
+                modifier = Modifier.size(19.dp),
+            )
+        }
+        IconButton(
             onClick = onShare,
-            modifier = Modifier.weight(1f),
-        )
-        ActionPillButton(
-            iconRes = R.drawable.ic_save,
-            label = "Save",
-            onClick = onExport,
-            modifier = Modifier.weight(1f),
-        )
+            colors = neutralColors,
+            modifier = Modifier.size(40.dp),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_share),
+                contentDescription = "Share",
+                modifier = Modifier.size(19.dp),
+            )
+        }
+        Spacer(Modifier.weight(1f))
         IconButton(
             onClick = onDelete,
             colors = IconButtonDefaults.iconButtonColors(
@@ -1672,42 +1428,9 @@ private fun TonalActionStrip(
             Icon(
                 painter = painterResource(R.drawable.ic_delete),
                 contentDescription = "Delete",
-                modifier = Modifier.size(18.dp),
+                modifier = Modifier.size(19.dp),
             )
         }
-    }
-}
-
-@Composable
-private fun ActionPillButton(
-    iconRes: Int,
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier
-            .height(40.dp)
-            .clip(ActionPillShape)
-            .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.75f))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center,
-    ) {
-        Icon(
-            painter = painterResource(iconRes),
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(16.dp),
-        )
-        Spacer(Modifier.width(6.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-        )
     }
 }
 
@@ -1715,7 +1438,6 @@ private fun ActionPillButton(
 private fun FloatingMiniPlayer(
     recording: Recording,
     player: PlayerController,
-    cohesiveMotion: Boolean,
     onOpenRow: () -> Unit,
     onClose: () -> Unit,
 ) {
@@ -1770,21 +1492,13 @@ private fun FloatingMiniPlayer(
                     )
                 }
                 FilledIconButton(
-                    onClick = { player.toggle(context, recording.id, recording.contentUri, recording.durationMs) },
+                    onClick = { player.toggle(context, recording.id, recording.contentUri) },
                     modifier = Modifier.size(38.dp),
                 ) {
-                    if (cohesiveMotion) {
-                        AnimatedContent(targetState = player.isPlaying, label = "mini-play") { playing ->
-                            Icon(
-                                painter = painterResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play),
-                                contentDescription = if (playing) "Pause" else "Play",
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    } else {
+                    AnimatedContent(targetState = player.isPlaying, label = "mini-play") { playing ->
                         Icon(
-                            painter = painterResource(if (player.isPlaying) R.drawable.ic_pause else R.drawable.ic_play),
-                            contentDescription = if (player.isPlaying) "Pause" else "Play",
+                            painter = painterResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play),
+                            contentDescription = if (playing) "Pause" else "Play",
                             modifier = Modifier.size(20.dp),
                         )
                     }
@@ -1803,94 +1517,6 @@ private fun FloatingMiniPlayer(
                     .fillMaxWidth()
                     .height(3.dp),
                 trackColor = MaterialTheme.colorScheme.surfaceContainer,
-            )
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun NowPlayingBottomSheet(
-    recording: Recording,
-    player: PlayerController,
-    visuals: CallRowVisuals,
-    cohesiveMotion: Boolean,
-    onDismiss: () -> Unit,
-    onShowMetadata: () -> Unit,
-    onShare: () -> Unit,
-    onExport: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val recordedAtText = remember(recording.startedAt) {
-        java.text.DateFormat.getDateTimeInstance(
-            java.text.DateFormat.MEDIUM,
-            java.text.DateFormat.SHORT,
-        ).format(Date(recording.startedAt))
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = SheetTopShape,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                CallerAvatar(
-                    direction = recording.direction,
-                    initials = null,
-                    avatarStyle = AvatarStyleOption.ICON,
-                    isPlaying = player.currentId == recording.id && player.isPlaying,
-                    visuals = visuals,
-                )
-                Spacer(Modifier.width(14.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = recording.title,
-                        style = MaterialTheme.typography.titleLarge,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = listOfNotNull(
-                            recordedAtText,
-                            recording.number?.takeIf { recording.name != null },
-                        ).joinToString("  ·  "),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            Surface(
-                shape = GroupSingleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Box(Modifier.padding(16.dp)) {
-                    SpaciousPlayerBar(
-                        recording = recording,
-                        player = player,
-                        cohesiveMotion = cohesiveMotion,
-                    )
-                }
-            }
-
-            TonalActionStrip(
-                onShowMetadata = onShowMetadata,
-                onShare = onShare,
-                onExport = onExport,
-                onDelete = onDelete,
             )
         }
     }
@@ -1953,11 +1579,11 @@ private fun DeleteRecordingBottomSheet(
             Spacer(Modifier.height(4.dp))
 
             Surface(
-                shape = FloatingCardShape,
+                shape = CardShape,
                 color = MaterialTheme.colorScheme.errorContainer,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(FloatingCardShape)
+                    .clip(CardShape)
                     .clickable(onClick = onDeleteFile),
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1975,11 +1601,11 @@ private fun DeleteRecordingBottomSheet(
             }
 
             Surface(
-                shape = FloatingCardShape,
+                shape = CardShape,
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(FloatingCardShape)
+                    .clip(CardShape)
                     .clickable(onClick = onRemoveOnly),
             ) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -2004,55 +1630,6 @@ private fun DeleteRecordingBottomSheet(
             }
         }
     }
-}
-
-@Composable
-private fun PolishedDeleteDialog(
-    recording: Recording,
-    onDeleteFile: () -> Unit,
-    onRemoveOnly: () -> Unit,
-    onDismiss: () -> Unit,
-) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = {
-            Icon(
-                painter = painterResource(R.drawable.ic_delete),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.error,
-            )
-        },
-        title = { Text("Delete recording?") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Text(
-                    "Remove ${recording.title} from Recall, or also delete the audio file from Recordings/CallRecordings.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = onDeleteFile,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.error,
-                            contentColor = MaterialTheme.colorScheme.onError,
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Delete audio file & entry")
-                    }
-                    FilledTonalButton(
-                        onClick = onRemoveOnly,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Text("Remove from Recall only")
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        },
-    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -2080,19 +1657,7 @@ private fun RecordingMetadataSheet(
 
     LaunchedEffect(recording.id) {
         loading = true
-        tech = if (recording.id < 0L) {
-            delay(180)
-            AudioTechnicalMetadata(
-                containerMime = "audio/ogg",
-                codecMime = "audio/opus",
-                durationMs = recording.durationMs,
-                bitrateBps = 32_000,
-                sampleRateHz = 48_000,
-                channelCount = 1,
-            )
-        } else {
-            withContext(Dispatchers.IO) { RecordingMetadataReader.read(context, recording) }
-        }
+        tech = withContext(Dispatchers.IO) { RecordingMetadataReader.read(context, recording) }
         loading = false
     }
 
@@ -2255,7 +1820,7 @@ private fun RecordingMetadataSheet(
 
             AnimatedVisibility(visible = showFileCard, enter = enterSpec) {
                 Surface(
-                    shape = FloatingCardShape,
+                    shape = CardShape,
                     color = MaterialTheme.colorScheme.surfaceContainer,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
@@ -2374,7 +1939,7 @@ private fun MetadataStatTile(
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        shape = FloatingCardShape,
+        shape = CardShape,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = modifier,
     ) {
@@ -2409,6 +1974,15 @@ private fun MetadataStatTile(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
+
+private fun dialNumber(context: Context, number: String?) {
+    val cleaned = number?.takeIf { it.isNotBlank() } ?: return
+    runCatching {
+        context.startActivity(Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", cleaned, null)))
+    }.onFailure {
+        Toast.makeText(context, "No dialer app available", Toast.LENGTH_SHORT).show()
     }
 }
 

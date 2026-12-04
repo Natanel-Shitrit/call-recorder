@@ -93,27 +93,15 @@ private val RecallTypography = BaseTypography.copy(
 
 @Composable
 fun RecallTheme(
-    themeOption: ThemeOption,
-    appearanceOverride: AppearanceMode,
-    useDynamicColorSetting: Boolean,
+    useDynamicColor: Boolean,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
-    val darkTheme = when (appearanceOverride) {
-        AppearanceMode.SYSTEM -> isSystemInDarkTheme()
-        AppearanceMode.LIGHT -> false
-        AppearanceMode.DARK -> true
-    }
-
-    val useDynamic = when (themeOption) {
-        ThemeOption.A_TEAL_WITH_TOGGLE -> useDynamicColorSetting
-        ThemeOption.B_DYNAMIC_ONLY -> true
-        ThemeOption.C_TEAL_ALWAYS -> false
-    }
+    val darkTheme = isSystemInDarkTheme()
 
     val colorScheme = when {
-        useDynamic && darkTheme -> dynamicDarkColorScheme(context)
-        useDynamic -> dynamicLightColorScheme(context)
+        useDynamicColor && darkTheme -> dynamicDarkColorScheme(context)
+        useDynamicColor -> dynamicLightColorScheme(context)
         darkTheme -> RecallDarkColorScheme
         else -> RecallLightColorScheme
     }

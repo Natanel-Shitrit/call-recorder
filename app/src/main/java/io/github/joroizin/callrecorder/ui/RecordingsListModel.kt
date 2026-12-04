@@ -12,6 +12,7 @@ import java.util.TimeZone
 
 enum class DirectionFilter(val label: String) {
     ALL("All"),
+    STARRED("Starred"),
     INCOMING("Incoming"),
     OUTGOING("Outgoing"),
 }
@@ -48,12 +49,13 @@ sealed interface RecordingsListEntry {
 @Immutable
 data class RecordingsSummaryStats(
     val totalCount: Int = 0,
+    val starredCount: Int = 0,
     val incomingCount: Int = 0,
     val outgoingCount: Int = 0,
     val totalDurationMs: Long = 0L,
     val headerSubtitle: String? = null,
 ) {
-    val hasDirections: Boolean get() = incomingCount > 0 || outgoingCount > 0
+    val hasFilterChips: Boolean get() = starredCount > 0 || incomingCount > 0 || outgoingCount > 0
 }
 
 /**
@@ -75,11 +77,13 @@ object RecordingsListBuilder {
         val reusableDate = Date(0L)
         val items = ArrayList<RecordingDisplayItem>(recordings.size)
 
+        var starred = 0
         var incoming = 0
         var outgoing = 0
         var totalDuration = 0L
 
         for (rec in recordings) {
+            if (rec.starred) starred++
             when (rec.direction) {
                 Direction.INCOMING -> incoming++
                 Direction.OUTGOING -> outgoing++
@@ -109,6 +113,7 @@ object RecordingsListBuilder {
 
         val stats = RecordingsSummaryStats(
             totalCount = recordings.size,
+            starredCount = starred,
             incomingCount = incoming,
             outgoingCount = outgoing,
             totalDurationMs = totalDuration,
@@ -138,10 +143,13 @@ object RecordingsListBuilder {
         } else {
             val out = ArrayList<RecordingDisplayItem>(displayItems.size)
             for (item in displayItems) {
-                if (directionFilter != DirectionFilter.ALL) {
-                    val want = if (directionFilter == DirectionFilter.INCOMING) Direction.INCOMING else Direction.OUTGOING
-                    if (item.recording.direction != want) continue
+                val filterMatch = when (directionFilter) {
+                    DirectionFilter.ALL -> true
+                    DirectionFilter.STARRED -> item.recording.starred
+                    DirectionFilter.INCOMING -> item.recording.direction == Direction.INCOMING
+                    DirectionFilter.OUTGOING -> item.recording.direction == Direction.OUTGOING
                 }
+                if (!filterMatch) continue
                 if (hasQuery) {
                     val match = item.searchTitleLower.contains(q) ||
                         (item.searchNumber != null && item.searchNumber.contains(q, ignoreCase = true))

@@ -22,6 +22,7 @@ class RecordingsListModelTest {
         direction: Direction = Direction.INCOMING,
         name: String? = "Maya Cohen",
         number: String? = "+15550100",
+        starred: Boolean = false,
     ) = Recording(
         id = id,
         uri = "content://test/$id",
@@ -34,6 +35,7 @@ class RecordingsListModelTest {
         name = name,
         sizeBytes = 100_000L,
         lastModified = startedAt,
+        starred = starred,
     )
 
     @Test
@@ -113,5 +115,29 @@ class RecordingsListModelTest {
             locale = Locale.US,
         )
         assertEquals(40, filtered.filterIsInstance<RecordingsListEntry.CallItem>().size)
+    }
+
+    @Test
+    fun buildEntries_filtersStarredCalls() {
+        val now = 1_765_000_000_000L
+        val list = listOf(
+            rec(1, now - 1_000L, starred = true),
+            rec(2, now - 2_000L, starred = false),
+            rec(3, now - 3_000L, starred = true),
+        )
+        val (displayItems, stats) = RecordingsListBuilder.buildDisplayItems(list, timeFmt, utc, Locale.US)
+        assertEquals(2, stats.starredCount)
+        assertTrue(stats.hasFilterChips)
+
+        val starredEntries = RecordingsListBuilder.buildEntries(
+            displayItems,
+            query = "",
+            directionFilter = DirectionFilter.STARRED,
+            nowMs = now,
+            timeZone = utc,
+            locale = Locale.US,
+        )
+        val calls = starredEntries.filterIsInstance<RecordingsListEntry.CallItem>()
+        assertEquals(listOf(1L, 3L), calls.map { it.item.recording.id })
     }
 }

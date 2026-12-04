@@ -37,6 +37,7 @@ data class Recording(
     val name: String?,
     val sizeBytes: Long,
     val lastModified: Long,
+    val starred: Boolean = false,
 ) {
     val contentUri: Uri get() = Uri.parse(uri)
 
@@ -184,6 +185,19 @@ class RecordingStore(context: Context) {
         _recordings.value = patched
     }
 
+    /** Toggles favorite/star status for [id] and updates the in-memory snapshot immediately. */
+    @Synchronized
+    fun setStarred(id: Long, starred: Boolean) {
+        val cv = ContentValues(1).apply { put("starred", if (starred) 1 else 0) }
+        db.writableDatabase.update(TABLE, cv, "id = ?", arrayOf(id.toString()))
+        val current = _recordings.value
+        val patched = ArrayList<Recording>(current.size)
+        for (rec in current) {
+            patched += if (rec.id == id) rec.copy(starred = starred) else rec
+        }
+        _recordings.value = patched
+    }
+
     @Synchronized
     fun delete(id: Long) {
         db.writableDatabase.delete(TABLE, "id = ?", arrayOf(id.toString()))
@@ -194,7 +208,7 @@ class RecordingStore(context: Context) {
         val list = ArrayList<Recording>()
         db.readableDatabase.rawQuery(
             "SELECT id, uri, file_name, mime_type, started_at, duration_ms, direction, number, name, " +
-                "size_bytes, last_modified FROM $TABLE ORDER BY started_at DESC",
+                "size_bytes, last_modified, starred FROM $TABLE ORDER BY started_at DESC",
             null,
         ).use { c ->
             while (c.moveToNext()) {
@@ -210,6 +224,7 @@ class RecordingStore(context: Context) {
                     name = c.getString(8),
                     sizeBytes = c.getLong(9),
                     lastModified = c.getLong(10),
+                    starred = c.getInt(11) != 0,
                 )
             }
         }
@@ -226,7 +241,7 @@ class RecordingStore(context: Context) {
         val direction: Direction,
     )
 
-    private class Db(context: Context) : SQLiteOpenHelper(context, "call_notes.db", null, 2) {
+    private class Db(context: Context) : SQLiteOpenHelper(context, "call_notes.db", null, 3) {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL(
                 "CREATE TABLE $TABLE (" +
@@ -240,7 +255,8 @@ class RecordingStore(context: Context) {
                     "number TEXT, " +
                     "name TEXT, " +
                     "size_bytes INTEGER NOT NULL DEFAULT 0, " +
-                    "last_modified INTEGER NOT NULL DEFAULT 0)"
+                    "last_modified INTEGER NOT NULL DEFAULT 0, " +
+                    "starred INTEGER NOT NULL DEFAULT 0)"
             )
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_recordings_started_at ON $TABLE(started_at DESC)")
         }
@@ -253,6 +269,9 @@ class RecordingStore(context: Context) {
                     "UPDATE $TABLE SET name = NULL WHERE LOWER(TRIM(name)) IN " +
                         "('record', 'recording', 'call', 'call record', 'callrecord', 'call recording', 'callrecording', 'unknown')"
                 )
+            }
+            if (oldVersion < 3) {
+                db.execSQL("ALTER TABLE $TABLE ADD COLUMN starred INTEGER NOT NULL DEFAULT 0")
             }
         }
     }

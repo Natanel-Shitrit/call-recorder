@@ -61,11 +61,9 @@ import io.github.joroizin.callrecorder.data.DiagLog
 @Composable
 fun SettingsScreen(
     status: SetupStatus,
-    styleConfig: UiStyleConfig,
     onStatusChanged: () -> Unit,
     onBack: () -> Unit,
     onOpenDiagnostics: () -> Unit,
-    onOpenStylePicker: () -> Unit,
 ) {
     val context = LocalContext.current
     val app = context.app
@@ -81,9 +79,6 @@ fun SettingsScreen(
         }
     }
 
-    val groupedCards = styleConfig.settingsStyle == SettingsStyleOption.A_GROUPED_CARDS
-    val showDynamicToggle = styleConfig.themeOption == ThemeOption.A_TEAL_WITH_TOGGLE
-
     Scaffold(
         modifier = Modifier.nestedScroll(scrollBehavior.nestedScrollConnection),
         topBar = {
@@ -93,11 +88,6 @@ fun SettingsScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(painterResource(R.drawable.ic_back), contentDescription = "Back")
-                    }
-                },
-                actions = {
-                    IconButton(onClick = onOpenStylePicker) {
-                        Icon(painterResource(R.drawable.ic_tune), contentDescription = "UI Style Playground")
                     }
                 },
             )
@@ -110,9 +100,8 @@ fun SettingsScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 28.dp)
         ) {
-            // Recordings Source
             SectionTitle("GrapheneOS CallRecordings")
-            SettingsSectionContainer(grouped = groupedCards) {
+            SettingsCard {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
@@ -143,17 +132,15 @@ fun SettingsScreen(
                             Text(if (settings.folderTreeUri == null) "Choose folder" else "Change folder")
                         }
                         TextButton(onClick = {
-                            app.syncRecordingsAsync()
+                            app.syncRecordingsAsync(force = true)
                             Toast.makeText(context, "Scanning CallRecordings…", Toast.LENGTH_SHORT).show()
                         }) { Text("Scan now") }
                     }
                 }
-                if (groupedCards) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                    )
-                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                )
                 SwitchRow(
                     title = "Also scan MediaStore / Storage Scopes",
                     description = "Fallback scan of Recordings/CallRecordings when Audio permission or GrapheneOS Storage Scopes is granted.",
@@ -161,19 +148,15 @@ fun SettingsScreen(
                 ) { v -> store.update { it.copy(useMediaStoreScan = v) } }
             }
 
-            // Appearance (visible in Option 1A so the user can see the Dynamic Color switch in action)
-            if (showDynamicToggle) {
-                SectionTitle("Appearance")
-                SettingsSectionContainer(grouped = groupedCards) {
-                    SwitchRow(
-                        title = "Use wallpaper colors",
-                        description = "Switch between Recall's built-in Teal palette and Android Material You dynamic colors.",
-                        checked = settings.useDynamicColor,
-                    ) { v -> store.update { it.copy(useDynamicColor = v) } }
-                }
+            SectionTitle("Appearance")
+            SettingsCard {
+                SwitchRow(
+                    title = "Use wallpaper colors",
+                    description = "Switch between Recall's built-in Teal palette and Android Material You dynamic colors.",
+                    checked = settings.useDynamicColor,
+                ) { v -> store.update { it.copy(useDynamicColor = v) } }
             }
 
-            // Setup
             SectionTitle("Setup")
             SetupCard(
                 status = status,
@@ -182,57 +165,16 @@ fun SettingsScreen(
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
 
-            // Privacy
             SectionTitle("Privacy")
-            if (groupedCards) {
-                PrivacyPillCard(modifier = Modifier.padding(horizontal = 16.dp))
-            } else {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.Top,
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_shield),
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(top = 2.dp).size(20.dp),
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Text(
-                            "Recall does not record audio, holds no microphone or accessibility permissions, and has no internet permission. " +
-                                "It reads recordings made by GrapheneOS's native Dialer.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
+            PrivacyPillCard(modifier = Modifier.padding(horizontal = 16.dp))
 
-            // Troubleshooting & UI Playground
             SectionTitle("Troubleshooting")
-            SettingsSectionContainer(grouped = groupedCards) {
+            SettingsCard {
                 NavigationRow(
                     iconRes = R.drawable.ic_terminal,
                     title = "Diagnostic log",
                     subtitle = "Technical sync events only — never phone numbers or names",
                     onClick = onOpenDiagnostics,
-                )
-                if (groupedCards) {
-                    HorizontalDivider(
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                    )
-                }
-                NavigationRow(
-                    iconRes = R.drawable.ic_tune,
-                    title = "UI Style Playground",
-                    subtitle = styleConfig.selectionSummary(),
-                    onClick = onOpenStylePicker,
                 )
             }
         }
@@ -240,22 +182,15 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SettingsSectionContainer(
-    grouped: Boolean,
-    content: @Composable () -> Unit,
-) {
-    if (grouped) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp),
-        ) {
-            Column { content() }
-        }
-    } else {
-        Column(Modifier.fillMaxWidth()) { content() }
+private fun SettingsCard(content: @Composable () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp),
+    ) {
+        Column { content() }
     }
 }
 
@@ -397,14 +332,9 @@ private fun SwitchRow(title: String, description: String, checked: Boolean, onCh
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DiagnosticsScreen(
-    styleConfig: UiStyleConfig,
-    onBack: () -> Unit,
-    onOpenStylePicker: () -> Unit,
-) {
+fun DiagnosticsScreen(onBack: () -> Unit) {
     val context = LocalContext.current
     var text by remember { mutableStateOf(DiagLog.read()) }
-    val grouped = styleConfig.settingsStyle == SettingsStyleOption.A_GROUPED_CARDS
 
     Scaffold(
         topBar = {
@@ -431,9 +361,6 @@ fun DiagnosticsScreen(
                         },
                         enabled = text.isNotEmpty(),
                     ) { Text("Clear") }
-                    IconButton(onClick = onOpenStylePicker) {
-                        Icon(painterResource(R.drawable.ic_tune), contentDescription = "UI Style Playground")
-                    }
                 },
             )
         },
@@ -442,42 +369,32 @@ fun DiagnosticsScreen(
             Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = if (grouped) 16.dp else 0.dp)
-                .padding(bottom = if (grouped) 16.dp else 0.dp),
-            verticalArrangement = Arrangement.spacedBy(if (grouped) 12.dp else 0.dp),
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            if (grouped) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier.fillMaxWidth(),
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ic_shield),
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            "Technical sync events only — no phone numbers or contact names.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
+                    Icon(
+                        painter = painterResource(R.drawable.ic_shield),
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        "Technical sync events only — no phone numbers or contact names.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-            } else {
-                Text(
-                    "Technical events only: folder sync events. No phone numbers or names.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                )
-                HorizontalDivider()
             }
 
             if (text.isEmpty()) {
@@ -514,7 +431,7 @@ fun DiagnosticsScreen(
                         )
                     }
                 }
-            } else if (grouped) {
+            } else {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -533,19 +450,6 @@ fun DiagnosticsScreen(
                             .padding(16.dp),
                     )
                 }
-            } else {
-                Text(
-                    text = text,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
-                    lineHeight = 15.sp,
-                    softWrap = false,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState())
-                        .horizontalScroll(rememberScrollState())
-                        .padding(16.dp),
-                )
             }
         }
     }
