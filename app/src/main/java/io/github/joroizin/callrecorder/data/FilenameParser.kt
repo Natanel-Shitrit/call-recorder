@@ -33,7 +33,21 @@ object FilenameParser {
 
     private val DIRECTION_IN = Regex("""(?i)(?:^|[\s_-])(in|incoming)(?:$|[\s_-])""")
     private val DIRECTION_OUT = Regex("""(?i)(?:^|[\s_-])(out|outgoing)(?:$|[\s_-])""")
-    private val LEADING_PREFIX = Regex("""(?i)^(?:call[\s_-]*recording|call|recording)[\s_-]*""")
+    private val LEADING_PREFIX = Regex(
+        """(?i)^(?:call[\s_-]*recording|call[\s_-]*record|voice[\s_-]*recording|voice[\s_-]*record|recording|record|call)[\s_-]*"""
+    )
+    private val PLACEHOLDER_HINTS = setOf(
+        "record",
+        "recording",
+        "call",
+        "call record",
+        "callrecord",
+        "call recording",
+        "callrecording",
+        "voice record",
+        "voice recording",
+        "unknown",
+    )
     private val PHONE_CANDIDATE = Regex("""(\+?\d[\d\s\-()]{5,}\d)""")
     private val MULTI_SPACE = Regex("""\s+""")
     private val PHONE_STRIP = Regex("""[\s\-()]""")
@@ -107,7 +121,7 @@ object FilenameParser {
         }
 
         val contactHint = withoutPhone
-            .takeIf { it.isNotBlank() && it.any(Char::isLetter) }
+            .takeIf { it.isNotBlank() && it.any(Char::isLetter) && it.lowercase(Locale.US) !in PLACEHOLDER_HINTS }
             ?.take(80)
 
         return ParsedRecordingName(

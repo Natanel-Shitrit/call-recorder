@@ -226,7 +226,7 @@ class RecordingStore(context: Context) {
         val direction: Direction,
     )
 
-    private class Db(context: Context) : SQLiteOpenHelper(context, "call_notes.db", null, 1) {
+    private class Db(context: Context) : SQLiteOpenHelper(context, "call_notes.db", null, 2) {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL(
                 "CREATE TABLE $TABLE (" +
@@ -245,7 +245,16 @@ class RecordingStore(context: Context) {
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_recordings_started_at ON $TABLE(started_at DESC)")
         }
 
-        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            if (oldVersion < 2) {
+                db.execSQL("CREATE INDEX IF NOT EXISTS idx_recordings_started_at ON $TABLE(started_at DESC)")
+                // Clear stale placeholder names produced by earlier CallRecord_ prefix parsing.
+                db.execSQL(
+                    "UPDATE $TABLE SET name = NULL WHERE LOWER(TRIM(name)) IN " +
+                        "('record', 'recording', 'call', 'call record', 'callrecord', 'call recording', 'callrecording', 'unknown')"
+                )
+            }
+        }
     }
 
     private companion object {
