@@ -1,6 +1,6 @@
 # AGENTS.md — Handoff, Architecture & Roadmap
 
-This repository (`Natanel-Shitrit/call-recorder`) is a fork of [`joroizin/call-recorder`](https://github.com/joroizin/call-recorder) transformed into **Call Notes**: a privacy-first, 100% offline Android companion app for **GrapheneOS's native Dialer call recorder** with on-device AI transcription, summarization, and natural-language Smart Search.
+This repository (`Natanel-Shitrit/call-recorder`) is a fork of [`joroizin/call-recorder`](https://github.com/joroizin/call-recorder) transformed into **Recall**: a privacy-first, 100% offline Android companion app for **GrapheneOS's native Dialer call recorder** with on-device AI transcription, summarization, and natural-language Smart Search.
 
 ---
 
@@ -65,6 +65,7 @@ Preserve these invariants unless the user explicitly asks to change them:
   - Smart Search result cards with match badges (`Semantic match`, `Transcript`, `Summary`, `Caller`), snippets, and clickable `Play MM:SS` jump chips.
   - Day-grouped recording rows showing inline summary previews, detected language code, expandable player bar, AI Notes card (summary + key points + tap-to-seek interactive transcript highlighting the currently spoken segment), Copy Notes (Markdown), Share, Save Copy, and Delete (delete file vs. remove note only).
 - **`SettingsScreen.kt`**: GrapheneOS folder picker & scan button, 3 offline model import slots (Whisper, LLM, Embeddings) with file sizes & recommended model names, language selector, auto-process toggle, "Process all unprocessed calls" button, Setup card, updated Privacy section, and Diagnostic log.
+- **Branding & Adaptive Icon**: App renamed to **Recall** with a custom **Recall Search Ring** Adaptive Icon (`ic_launcher_background.xml`, `ic_launcher_foreground.xml`, `ic_launcher_monochrome.xml` for Material You themed icons).
 
 ### Unit Tests Added (`app/src/test/java/io/github/joroizin/callrecorder/`)
 - `data/FilenameParserTest.kt`
