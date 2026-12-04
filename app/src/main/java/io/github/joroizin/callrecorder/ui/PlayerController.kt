@@ -10,7 +10,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
-/** Plays one recording URI at a time with speed and seek support; state is observable from Compose. */
+/** Plays one recording URI at a time with speed, skip, and seek support; state is observable from Compose. */
 class PlayerController {
     var currentId by mutableStateOf<Long?>(null)
         private set
@@ -33,12 +33,11 @@ class PlayerController {
         start(context, id, uri, 0)
     }
 
-    /** Starts or jumps playback of [id] directly to [seekMs] (used by tap-to-seek transcripts and Smart Search). */
+    /** Starts or jumps playback of [id] directly to [seekMs] (used by scrubbing and tap-to-seek). */
     fun playFrom(context: Context, id: Long, uri: Uri, seekMs: Int) {
         val target = seekMs.coerceAtLeast(0)
         if (currentId == id && player != null) {
-            player?.seekTo(target)
-            positionMs = target
+            seekTo(id, target)
             if (!isPlaying) resume()
             return
         }
@@ -81,6 +80,15 @@ class PlayerController {
         val clamped = ms.coerceIn(0, durationMs.coerceAtLeast(0))
         player?.seekTo(clamped)
         positionMs = clamped
+    }
+
+    fun skipBy(context: Context, id: Long, uri: Uri, deltaMs: Int) {
+        if (currentId != id) {
+            val target = deltaMs.coerceAtLeast(0)
+            start(context, id, uri, target)
+            return
+        }
+        seekTo(id, positionMs + deltaMs)
     }
 
     fun cycleSpeed() {

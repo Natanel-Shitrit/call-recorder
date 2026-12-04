@@ -46,6 +46,22 @@ class FilenameParserTest {
     }
 
     @Test
+    fun stripsCallRecordPrefixWithoutLeavingRecordAsContactHint() {
+        val parsed = FilenameParser.parse("CallRecord_20261204-143022_+15551234567.ogg", utc)
+        assertEquals("+15551234567", parsed.number)
+        assertNull(parsed.contactHint)
+        assertNotNull(parsed.startedAtMs)
+
+        val parsedWithoutPlus = FilenameParser.parse("CallRecord_2026-12-04_14-30-22_0501234567.ogg", utc)
+        assertEquals("0501234567", parsedWithoutPlus.number)
+        assertNull(parsedWithoutPlus.contactHint)
+
+        val parsedBareRecord = FilenameParser.parse("Record_20261204_143022_+15559876543.ogg", utc)
+        assertEquals("+15559876543", parsedBareRecord.number)
+        assertNull(parsedBareRecord.contactHint)
+    }
+
+    @Test
     fun detectsAudioExtensionsAndMimeTypes() {
         assertTrue(FilenameParser.isAudioFile("test.m4a"))
         assertTrue(FilenameParser.isAudioFile("test.ogg"))

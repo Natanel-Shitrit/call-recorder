@@ -33,8 +33,39 @@ object FilenameParser {
 
     private val DIRECTION_IN = Regex("""(?i)(?:^|[\s_-])(in|incoming)(?:$|[\s_-])""")
     private val DIRECTION_OUT = Regex("""(?i)(?:^|[\s_-])(out|outgoing)(?:$|[\s_-])""")
-    private val LEADING_PREFIX = Regex("""(?i)^(?:call[\s_-]*recording|call|recording)[\s_-]*""")
+    private val LEADING_PREFIX = Regex(
+        """(?i)^(?:call[\s_-]*recording|call[\s_-]*record|voice[\s_-]*recording|voice[\s_-]*record|recording|record|call)[\s_-]*"""
+    )
+    private val PLACEHOLDER_HINTS = setOf(
+        "record",
+        "recording",
+        "call",
+        "call record",
+        "callrecord",
+        "call recording",
+        "callrecording",
+        "voice record",
+        "voice recording",
+        "unknown",
+    )
     private val PHONE_CANDIDATE = Regex("""(\+?\d[\d\s\-()]{5,}\d)""")
+    private val MULTI_SPACE = Regex("""\s+""")
+    private val PHONE_STRIP = Regex("""[\s\-()]""")
+
+    private val formatters = ThreadLocal.withInitial {
+        HashMap<String, SimpleDateFormat>(4)
+    }
+
+    private fun getFormatter(pattern: String, timeZone: TimeZone): SimpleDateFormat {
+        val map = formatters.get()!!
+        val sdf = map.getOrPut(pattern) {
+            SimpleDateFormat(pattern, Locale.US).apply { isLenient = false }
+        }
+        if (sdf.timeZone != timeZone) {
+            sdf.timeZone = timeZone
+        }
+        return sdf
+    }
 
     fun isAudioFile(fileName: String, mimeType: String? = null): Boolean {
         if (mimeType != null && mimeType.startsWith("audio/", ignoreCase = true)) return true
@@ -65,10 +96,7 @@ object FilenameParser {
                 val raw = match.groupValues[1]
                 val normalized = normalizeStamp(raw, pattern)
                 val parsed = runCatching {
-                    SimpleDateFormat(pattern, Locale.US).apply {
-                        isLenient = false
-                        this.timeZone = timeZone
-                    }.parse(normalized)?.time
+                    getFormatter(pattern, timeZone).parse(normalized)?.time
                 }.getOrNull()
                 if (parsed != null) {
                     startedAtMs = parsed
@@ -79,11 +107,11 @@ object FilenameParser {
         }
 
         working = LEADING_PREFIX.replace(working.trim(' ', '_', '-'), "")
-        working = working.replace('_', ' ').replace(Regex("""\s+"""), " ").trim(' ', '-', '_')
+        working = MULTI_SPACE.replace(working.replace('_', ' '), " ").trim(' ', '-', '_')
 
         val phoneMatch = PHONE_CANDIDATE.find(working)
         val number = phoneMatch?.groupValues?.get(1)
-            ?.replace(Regex("""[\s\-()]"""), "")
+            ?.let { PHONE_STRIP.replace(it, "") }
             ?.takeIf { digitsCount(it) >= 7 }
 
         val withoutPhone = if (phoneMatch != null && number != null) {
@@ -93,7 +121,7 @@ object FilenameParser {
         }
 
         val contactHint = withoutPhone
-            .takeIf { it.isNotBlank() && it.any(Char::isLetter) }
+            .takeIf { it.isNotBlank() && it.any(Char::isLetter) && it.lowercase(Locale.US) !in PLACEHOLDER_HINTS }
             ?.take(80)
 
         return ParsedRecordingName(

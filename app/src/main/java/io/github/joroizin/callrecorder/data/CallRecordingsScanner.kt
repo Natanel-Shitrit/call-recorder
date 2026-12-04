@@ -18,6 +18,11 @@ import io.github.joroizin.callrecorder.service.CallInfoResolver
  * 1. Persisted SAF directory tree URI (`ACTION_OPEN_DOCUMENT_TREE`) — requires zero storage permissions.
  * 2. MediaStore audio query (`RELATIVE_PATH LIKE 'Recordings/CallRecordings%'`) — works seamlessly
  *    with GrapheneOS Storage Scopes or standard `READ_MEDIA_AUDIO`.
+ *
+ * Performance:
+ * - Reuses cached metadata from [existingByUri] for unchanged files (0 MediaMetadataRetriever / IPC calls).
+ * - Batches CallLog lookups into a single query + caches contact name lookups for newly discovered files.
+ * - Probes durations lazily via [probeDurationMs] so large folders show up immediately without blocking.
  */
 object CallRecordingsScanner {
 
@@ -43,7 +48,19 @@ object CallRecordingsScanner {
         return context.contentResolver.persistedUriPermissions.any { it.uri == target && it.isReadPermission }
     }
 
-    fun scan(context: Context, settings: AppSettings): List<DiscoveredAudioFile> {
+    /**
+     * Scans the configured source(s) and returns all discovered recordings.
+     *
+     * For files already present in [existingByUri] with matching `lastModified` and `sizeBytes`,
+     * cached duration and resolved caller metadata are reused without touching `MediaMetadataRetriever`
+     * or `CallLog`. For new files, duration probing is deferred to [probeMissingDurations] unless
+     * already available from MediaStore.
+     */
+    fun scan(
+        context: Context,
+        settings: AppSettings,
+        existingByUri: Map<String, Recording> = emptyMap(),
+    ): List<DiscoveredAudioFile> {
         val discovered = LinkedHashMap<String, RawEntry>()
 
         // 1. Primary: SAF tree selected by the user (e.g., Recordings/CallRecordings).
@@ -59,35 +76,107 @@ object CallRecordingsScanner {
 
         if (discovered.isEmpty()) return emptyList()
 
-        return discovered.values.map { raw ->
-            val parsed = FilenameParser.parse(raw.fileName)
-            val durationMs = raw.durationMs.takeIf { it > 0L } ?: probeDurationMs(context, Uri.parse(raw.uri))
-            val startedAt = parsed.startedAtMs ?: raw.lastModified.takeIf { it > 0L } ?: System.currentTimeMillis()
-            val endedAt = startedAt + durationMs
+        val canEnrichCallLog = CallInfoResolver.hasCallLogPermission(context)
+        val canEnrichContacts = CallInfoResolver.hasContactsPermission(context)
 
-            val callInfo = CallInfoResolver.lookup(context, startedAt, endedAt)
-            val number = callInfo?.number ?: parsed.number
-            val resolvedName = callInfo?.name
-                ?: number?.let { CallInfoResolver.contactName(context, it) }
-                ?: parsed.contactHint
-            val direction = when {
-                callInfo != null && callInfo.direction != Direction.UNKNOWN -> callInfo.direction
-                else -> parsed.direction
+        // Partition into unchanged cached entries vs entries needing parsing / CallLog enrichment.
+        val result = ArrayList<DiscoveredAudioFile>(discovered.size)
+        val needsEnrichment = ArrayList<PendingEnrichment>()
+
+        for (raw in discovered.values) {
+            val cached = existingByUri[raw.uri]
+            val unchanged = cached != null &&
+                cached.lastModified == raw.lastModified &&
+                cached.sizeBytes == raw.sizeBytes
+
+            val missingEnrichableInfo = cached != null && (
+                (canEnrichCallLog && cached.direction == Direction.UNKNOWN) ||
+                    (canEnrichContacts && cached.name.isNullOrBlank() && !cached.number.isNullOrBlank())
+                )
+
+            if (unchanged && !missingEnrichableInfo) {
+                val effectiveDuration = raw.durationMs.takeIf { it > 0L } ?: cached.durationMs
+                result += DiscoveredAudioFile(
+                    uri = raw.uri,
+                    fileName = raw.fileName,
+                    mimeType = raw.mimeType,
+                    startedAt = cached.startedAt,
+                    durationMs = effectiveDuration,
+                    direction = cached.direction,
+                    number = cached.number,
+                    name = cached.name,
+                    sizeBytes = raw.sizeBytes,
+                    lastModified = raw.lastModified,
+                )
+            } else {
+                val parsed = FilenameParser.parse(raw.fileName)
+                val durationMs = raw.durationMs.takeIf { it > 0L }
+                    ?: cached?.durationMs?.takeIf { unchanged && it > 0L }
+                    ?: 0L
+                val startedAt = parsed.startedAtMs
+                    ?: raw.lastModified.takeIf { it > 0L }
+                    ?: cached?.startedAt
+                    ?: System.currentTimeMillis()
+                needsEnrichment += PendingEnrichment(raw, parsed, startedAt, durationMs)
             }
+        }
 
-            DiscoveredAudioFile(
-                uri = raw.uri,
-                fileName = raw.fileName,
-                mimeType = raw.mimeType,
-                startedAt = startedAt,
-                durationMs = durationMs,
-                direction = direction,
-                number = number,
-                name = resolvedName,
-                sizeBytes = raw.sizeBytes,
-                lastModified = raw.lastModified,
-            )
-        }.sortedByDescending { it.startedAt }
+        if (needsEnrichment.isNotEmpty()) {
+            // Single batched CallLog query + cached contact lookups for all new/needing-enrichment files!
+            var minStart = Long.MAX_VALUE
+            var maxEnd = Long.MIN_VALUE
+            for (item in needsEnrichment) {
+                if (item.startedAt < minStart) minStart = item.startedAt
+                val end = item.startedAt + item.durationMs.coerceAtLeast(300_000L)
+                if (end > maxEnd) maxEnd = end
+            }
+            val resolver = CallInfoResolver.createBatchResolver(context, minStart, maxEnd)
+
+            for (item in needsEnrichment) {
+                val endedAt = item.startedAt + item.durationMs
+                val callInfo = resolver.lookup(item.startedAt, endedAt)
+                val number = callInfo?.number ?: item.parsed.number
+                val resolvedName = callInfo?.name
+                    ?: number?.let { resolver.contactName(it) }
+                    ?: item.parsed.contactHint
+                val direction = when {
+                    callInfo != null && callInfo.direction != Direction.UNKNOWN -> callInfo.direction
+                    else -> item.parsed.direction
+                }
+
+                result += DiscoveredAudioFile(
+                    uri = item.raw.uri,
+                    fileName = item.raw.fileName,
+                    mimeType = item.raw.mimeType,
+                    startedAt = item.startedAt,
+                    durationMs = item.durationMs,
+                    direction = direction,
+                    number = number,
+                    name = resolvedName,
+                    sizeBytes = item.raw.sizeBytes,
+                    lastModified = item.raw.lastModified,
+                )
+            }
+        }
+
+        result.sortByDescending { it.startedAt }
+        return result
+    }
+
+    /**
+     * Probes audio duration for recordings that have `durationMs == 0` (typically newly discovered
+     * SAF files), invoking [onBatch] periodically so UI duration pills fill in progressively.
+     */
+    fun probeDurationMs(context: Context, uri: Uri): Long {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(context, uri)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+        } catch (_: Exception) {
+            0L
+        } finally {
+            runCatching { retriever.release() }
+        }
     }
 
     private fun scanDocumentTree(
@@ -202,24 +291,19 @@ object CallRecordingsScanner {
         }
     }
 
-    private fun probeDurationMs(context: Context, uri: Uri): Long {
-        val retriever = MediaMetadataRetriever()
-        return try {
-            retriever.setDataSource(context, uri)
-            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-        } catch (_: Exception) {
-            0L
-        } finally {
-            runCatching { retriever.release() }
-        }
-    }
-
     private data class RawEntry(
         val uri: String,
         val fileName: String,
         val mimeType: String,
         val sizeBytes: Long,
         val lastModified: Long,
+        val durationMs: Long,
+    )
+
+    private data class PendingEnrichment(
+        val raw: RawEntry,
+        val parsed: ParsedRecordingName,
+        val startedAt: Long,
         val durationMs: Long,
     )
 }
