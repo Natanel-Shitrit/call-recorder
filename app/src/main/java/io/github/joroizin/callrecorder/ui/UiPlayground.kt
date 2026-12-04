@@ -33,6 +33,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -107,6 +108,7 @@ enum class PreviewDataMode(val label: String) {
     EMPTY("Empty state"),
 }
 
+@Immutable
 data class UiStyleConfig(
     val themeOption: ThemeOption = ThemeOption.A_TEAL_WITH_TOGGLE,
     val appearanceOverride: AppearanceMode = AppearanceMode.SYSTEM,

@@ -2,16 +2,20 @@ package io.github.joroizin.callrecorder
 
 import android.app.Application
 import android.content.Context
+import android.os.Process
+import android.os.SystemClock
 import io.github.joroizin.callrecorder.data.CallRecordingsScanner
 import io.github.joroizin.callrecorder.data.DiagLog
 import io.github.joroizin.callrecorder.data.RecordingStore
 import io.github.joroizin.callrecorder.data.SettingsStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 
 class App : Application() {
     lateinit var settings: SettingsStore
@@ -23,6 +27,11 @@ class App : Application() {
     private val _scanning = MutableStateFlow(false)
     val scanning: StateFlow<Boolean> = _scanning
 
+    @Volatile
+    private var lastSyncFinishedAtMs: Long = 0L
+    private var durationProbeJob: Job? = null
+    private val unprobableUris = java.util.Collections.synchronizedSet(HashSet<String>())
+
     override fun onCreate() {
         super.onCreate()
         DiagLog.init(this)
@@ -30,20 +39,69 @@ class App : Application() {
         store = RecordingStore(this)
     }
 
-    fun syncRecordingsAsync() {
+    /**
+     * Incrementally syncs recordings from `Recordings/CallRecordings`.
+     *
+     * Phase 1 (fast): Reads folder listing, reuses cached metadata for unchanged files, and
+     * runs a single batched CallLog query for new files so the UI updates immediately.
+     * Phase 2 (background): Lazily probes audio durations for any newly added files whose
+     * duration wasn't provided by the content provider, committing in small batches.
+     */
+    fun syncRecordingsAsync(force: Boolean = true) {
         if (_scanning.value) return
+        val now = SystemClock.elapsedRealtime()
+        if (!force && lastSyncFinishedAtMs > 0L && now - lastSyncFinishedAtMs < AUTO_SYNC_COOLDOWN_MS) {
+            return
+        }
+
         scope.launch {
             _scanning.value = true
             try {
-                val discovered = CallRecordingsScanner.scan(this@App, settings.flow.value)
+                val existing = store.existingByUriSnapshot()
+                val discovered = CallRecordingsScanner.scan(this@App, settings.flow.value, existing)
                 val newIds = store.syncDiscovered(discovered)
+                lastSyncFinishedAtMs = SystemClock.elapsedRealtime()
                 DiagLog.log("sync: found ${discovered.size} recording(s), ${newIds.size} new")
             } catch (e: Exception) {
                 DiagLog.log("sync error: ${e.message}")
             } finally {
                 _scanning.value = false
             }
+
+            launchMissingDurationProbe()
         }
+    }
+
+    private fun launchMissingDurationProbe() {
+        if (durationProbeJob?.isActive == true) return
+        val missing = store.recordings.value.filter { it.durationMs <= 0L && it.uri !in unprobableUris }
+        if (missing.isEmpty()) return
+
+        durationProbeJob = scope.launch {
+            runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND) }
+            val batch = HashMap<Long, Long>(DURATION_BATCH_SIZE)
+            for (rec in missing) {
+                yield()
+                val duration = CallRecordingsScanner.probeDurationMs(this@App, rec.contentUri)
+                if (duration > 0L) {
+                    batch[rec.id] = duration
+                } else {
+                    unprobableUris.add(rec.uri)
+                }
+                if (batch.size >= DURATION_BATCH_SIZE) {
+                    store.updateDurations(batch)
+                    batch.clear()
+                }
+            }
+            if (batch.isNotEmpty()) {
+                store.updateDurations(batch)
+            }
+        }
+    }
+
+    private companion object {
+        const val AUTO_SYNC_COOLDOWN_MS = 10_000L
+        const val DURATION_BATCH_SIZE = 20
     }
 }
 

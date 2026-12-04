@@ -48,9 +48,10 @@ private fun AppRoot() {
     val refresh = { status = readSetupStatus(context) }
 
     LifecycleResumeEffect(Unit) {
-        refresh()
-        if (readSetupStatus(context).hasRecordingsAccess) {
-            context.app.syncRecordingsAsync()
+        val current = readSetupStatus(context)
+        if (current != status) status = current
+        if (current.hasRecordingsAccess) {
+            context.app.syncRecordingsAsync(force = false)
         }
         onPauseOrDispose { }
     }

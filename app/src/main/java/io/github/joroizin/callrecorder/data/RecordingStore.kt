@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -23,6 +24,7 @@ data class DiscoveredAudioFile(
     val lastModified: Long,
 )
 
+@Immutable
 data class Recording(
     val id: Long,
     val uri: String,
@@ -55,26 +57,41 @@ class RecordingStore(context: Context) {
         reload()
     }
 
+    /** Returns an in-memory URI -> Recording snapshot for fast incremental scanning. */
+    fun existingByUriSnapshot(): Map<String, Recording> {
+        val current = _recordings.value
+        val map = HashMap<String, Recording>(current.size * 2)
+        for (rec in current) {
+            map[rec.uri] = rec
+        }
+        return map
+    }
+
     /** Synchronizes the SQLite index with files currently discovered in `Recordings/CallRecordings`. */
     @Synchronized
     fun syncDiscovered(files: List<DiscoveredAudioFile>): List<Long> {
         val wdb = db.writableDatabase
         val existingByUri = HashMap<String, ExistingMeta>()
-        wdb.rawQuery("SELECT id, uri, last_modified, size_bytes, name, number, direction FROM $TABLE", null).use { c ->
+        wdb.rawQuery(
+            "SELECT id, uri, last_modified, size_bytes, duration_ms, name, number, direction FROM $TABLE",
+            null,
+        ).use { c ->
             while (c.moveToNext()) {
                 existingByUri[c.getString(1)] = ExistingMeta(
                     id = c.getLong(0),
                     lastModified = c.getLong(2),
                     sizeBytes = c.getLong(3),
-                    name = c.getString(4),
-                    number = c.getString(5),
-                    direction = runCatching { Direction.valueOf(c.getString(6)) }.getOrDefault(Direction.UNKNOWN),
+                    durationMs = c.getLong(4),
+                    name = c.getString(5),
+                    number = c.getString(6),
+                    direction = runCatching { Direction.valueOf(c.getString(7)) }.getOrDefault(Direction.UNKNOWN),
                 )
             }
         }
 
-        val seenUris = HashSet<String>(files.size)
+        val seenUris = HashSet<String>(files.size * 2)
         val newIds = ArrayList<Long>()
+        var changed = false
 
         wdb.beginTransaction()
         try {
@@ -95,13 +112,15 @@ class RecordingStore(context: Context) {
                         put("last_modified", file.lastModified)
                     })
                     newIds += id
+                    changed = true
                 } else {
                     val contentChanged = existing.lastModified != file.lastModified || existing.sizeBytes != file.sizeBytes
+                    val needsDurationFill = existing.durationMs <= 0L && file.durationMs > 0L
                     val needsMetadataFill = (existing.name.isNullOrBlank() && !file.name.isNullOrBlank()) ||
                         (existing.number.isNullOrBlank() && !file.number.isNullOrBlank()) ||
                         (existing.direction == Direction.UNKNOWN && file.direction != Direction.UNKNOWN)
 
-                    if (contentChanged || needsMetadataFill) {
+                    if (contentChanged || needsDurationFill || needsMetadataFill) {
                         val cv = ContentValues().apply {
                             put("file_name", file.fileName)
                             put("mime_type", file.mimeType)
@@ -116,6 +135,7 @@ class RecordingStore(context: Context) {
                             if (contentChanged) put("started_at", file.startedAt)
                         }
                         wdb.update(TABLE, cv, "id = ?", arrayOf(existing.id.toString()))
+                        changed = true
                     }
                 }
             }
@@ -123,6 +143,7 @@ class RecordingStore(context: Context) {
             for ((uri, meta) in existingByUri) {
                 if (uri !in seenUris) {
                     wdb.delete(TABLE, "id = ?", arrayOf(meta.id.toString()))
+                    changed = true
                 }
             }
 
@@ -130,8 +151,28 @@ class RecordingStore(context: Context) {
         } finally {
             wdb.endTransaction()
         }
-        reload()
+        if (changed) reload()
         return newIds
+    }
+
+    /** Batch-updates probed audio durations (in ms) for newly discovered files. */
+    @Synchronized
+    fun updateDurations(durationsById: Map<Long, Long>) {
+        if (durationsById.isEmpty()) return
+        val wdb = db.writableDatabase
+        wdb.beginTransaction()
+        try {
+            val cv = ContentValues(1)
+            for ((id, durationMs) in durationsById) {
+                if (durationMs <= 0L) continue
+                cv.put("duration_ms", durationMs)
+                wdb.update(TABLE, cv, "id = ?", arrayOf(id.toString()))
+            }
+            wdb.setTransactionSuccessful()
+        } finally {
+            wdb.endTransaction()
+        }
+        reload()
     }
 
     @Synchronized
@@ -170,6 +211,7 @@ class RecordingStore(context: Context) {
         val id: Long,
         val lastModified: Long,
         val sizeBytes: Long,
+        val durationMs: Long,
         val name: String?,
         val number: String?,
         val direction: Direction,
@@ -191,6 +233,7 @@ class RecordingStore(context: Context) {
                     "size_bytes INTEGER NOT NULL DEFAULT 0, " +
                     "last_modified INTEGER NOT NULL DEFAULT 0)"
             )
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_recordings_started_at ON $TABLE(started_at DESC)")
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
