@@ -39,6 +39,9 @@ data class AppSettings(
     /** Path to a `.gguf` embedding model (e.g. `nomic-embed-text-v1.5.Q4_K_M.gguf`) for semantic search. */
     val embedModelPath: String? = null,
     val embedModelName: String? = null,
+    /** Optional folder containing pyannote segmentation ONNX + speaker embedding ONNX for speaker separation. */
+    val diarizationModelPath: String? = null,
+    val diarizationModelName: String? = null,
     /** Automatically queue newly synced calls for on-device AI processing when an STT model is configured. */
     val autoProcessNewCalls: Boolean = false,
     /** Require the phone to be charging before WorkManager starts background AI jobs. */
@@ -47,6 +50,7 @@ data class AppSettings(
     val hasSttModel: Boolean get() = !sttModelPath.isNullOrBlank()
     val hasLlmModel: Boolean get() = !llmModelPath.isNullOrBlank()
     val hasEmbedModel: Boolean get() = !embedModelPath.isNullOrBlank()
+    val hasDiarizationModel: Boolean get() = !diarizationModelPath.isNullOrBlank()
 }
 
 class SettingsStore(context: Context) {
@@ -75,6 +79,8 @@ class SettingsStore(context: Context) {
             llmBackend = backend,
             embedModelPath = prefs.getString("embedModelPath", d.embedModelPath),
             embedModelName = prefs.getString("embedModelName", d.embedModelName),
+            diarizationModelPath = prefs.getString("diarizationModelPath", d.diarizationModelPath),
+            diarizationModelName = prefs.getString("diarizationModelName", d.diarizationModelName),
             autoProcessNewCalls = prefs.getBoolean("autoProcessNewCalls", d.autoProcessNewCalls),
             processOnlyWhileCharging = prefs.getBoolean("processOnlyWhileCharging", d.processOnlyWhileCharging),
         )
@@ -98,6 +104,8 @@ class SettingsStore(context: Context) {
             .putString("llmBackend", v.llmBackend.name)
             .putString("embedModelPath", v.embedModelPath)
             .putString("embedModelName", v.embedModelName)
+            .putString("diarizationModelPath", v.diarizationModelPath)
+            .putString("diarizationModelName", v.diarizationModelName)
             .putBoolean("autoProcessNewCalls", v.autoProcessNewCalls)
             .putBoolean("processOnlyWhileCharging", v.processOnlyWhileCharging)
             .apply()

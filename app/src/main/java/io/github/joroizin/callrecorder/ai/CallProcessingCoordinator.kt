@@ -123,10 +123,11 @@ class CallProcessingCoordinator(
             var transcript = rec.transcript.orEmpty()
             var segments = rec.segments
 
-            // Stage 1: Audio decode + Speech-to-Text
+            // Stage 1: Audio decode + optional Diarization + Speech-to-Text
             if (force || transcript.isBlank()) {
                 val sttDescriptor = modelManager.resolveSttDescriptor(cfg.sttModelPath)
                     ?: error("No valid Speech-to-Text model configured.")
+                val diarizationDescriptor = modelManager.resolveDiarizationDescriptor(cfg.diarizationModelPath)
                 updateActive(recordingId, AiStatus.TRANSCRIBING)
                 val tempWav = File(appContext.cacheDir, "ai_wav_$recordingId.wav")
                 try {
@@ -137,6 +138,7 @@ class CallProcessingCoordinator(
                         model = sttDescriptor,
                         languageCode = cfg.sttLanguage,
                         threadOverride = cfg.sttThreads,
+                        diarization = diarizationDescriptor,
                     )
                     transcript = out.fullText
                     segments = out.segments
@@ -156,8 +158,16 @@ class CallProcessingCoordinator(
             val llmPath = cfg.llmModelPath?.takeIf { File(it).exists() }
             if (llmPath != null && (force || rec.summary.isNullOrBlank())) {
                 updateActive(recordingId, AiStatus.SUMMARIZING)
+                val summaryInput = if (segments.any { it.speaker != null }) {
+                    segments.joinToString("\n") { seg ->
+                        val prefix = seg.speaker?.let { "Speaker ${it + 1}: " }.orEmpty()
+                        "$prefix${seg.text}"
+                    }
+                } else {
+                    transcript
+                }
                 val summary = summarizationEngine.summarize(
-                    transcript = transcript,
+                    transcript = summaryInput,
                     callTitle = rec.title,
                     modelPath = llmPath,
                     backendPreference = cfg.llmBackend,

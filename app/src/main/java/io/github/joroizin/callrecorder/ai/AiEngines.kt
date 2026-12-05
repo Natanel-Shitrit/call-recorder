@@ -4,12 +4,18 @@ import android.content.Context
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
+import com.k2fsa.sherpa.onnx.FastClusteringConfig
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineSpeakerDiarization
+import com.k2fsa.sherpa.onnx.OfflineSpeakerDiarizationConfig
+import com.k2fsa.sherpa.onnx.OfflineSpeakerSegmentationModelConfig
+import com.k2fsa.sherpa.onnx.OfflineSpeakerSegmentationPyannoteModelConfig
 import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
 import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
+import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractorConfig
 import com.llamatik.core.platform.LlamaBridge
 import com.llamatik.core.platform.WhisperBridge
 import io.github.joroizin.callrecorder.data.DiagLog
@@ -25,6 +31,7 @@ interface TranscriptionEngine {
         model: SttModelDescriptor,
         languageCode: String,
         threadOverride: Int = 0,
+        diarization: DiarizationModelDescriptor? = null,
     ): TranscriptOutput
 }
 
@@ -66,13 +73,14 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
         model: SttModelDescriptor,
         languageCode: String,
         threadOverride: Int,
+        diarization: DiarizationModelDescriptor?,
     ): TranscriptOutput = lock.withLock {
         unloadEmbedIfNeeded()
         val threads = AiCapabilities.recommendedSttThreads(availableCores, threadOverride)
         when (model) {
-            is SttModelDescriptor.SherpaParakeet -> transcribeSherpaParakeet(wavFile, model, threads)
-            is SttModelDescriptor.SherpaWhisper -> transcribeSherpaWhisper(wavFile, model, languageCode, threads)
-            is SttModelDescriptor.WhisperGgml -> transcribeWhisperCpp(wavFile, model, languageCode)
+            is SttModelDescriptor.SherpaParakeet -> transcribeSherpaParakeet(wavFile, model, threads, diarization)
+            is SttModelDescriptor.SherpaWhisper -> transcribeSherpaWhisper(wavFile, model, languageCode, threads, diarization)
+            is SttModelDescriptor.WhisperGgml -> transcribeWhisperCpp(wavFile, model, languageCode, threads, diarization)
         }
     }
 
@@ -136,15 +144,65 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
         unloadEmbedIfNeeded()
     }
 
-    // --- STT implementations ---
+    // --- Diarization & STT implementations ---
+
+    /**
+     * Runs `sherpa-onnx` offline speaker diarization (pyannote segmentation + speaker embedding
+     * clustering) and strictly releases its native memory before any STT model is loaded.
+     */
+    private fun runSpeakerDiarization(
+        samples: FloatArray,
+        diarization: DiarizationModelDescriptor,
+        threads: Int,
+    ): List<DiarizationTurn> {
+        DiagLog.log("ai: diarization start (threads=$threads)")
+        return runCatching {
+            val config = OfflineSpeakerDiarizationConfig(
+                segmentation = OfflineSpeakerSegmentationModelConfig(
+                    pyannote = OfflineSpeakerSegmentationPyannoteModelConfig(model = diarization.segmentationPath),
+                    numThreads = threads,
+                    provider = "cpu",
+                ),
+                embedding = SpeakerEmbeddingExtractorConfig(
+                    model = diarization.embeddingPath,
+                    numThreads = threads,
+                    provider = "cpu",
+                ),
+                clustering = FastClusteringConfig(
+                    numClusters = -1,
+                    threshold = 0.55f,
+                ),
+                minDurationOn = 0.3f,
+                minDurationOff = 0.5f,
+            )
+            val diarizer = OfflineSpeakerDiarization(assetManager = null, config = config)
+            try {
+                val raw = diarizer.process(samples)
+                val turns = raw.mapNotNull { seg ->
+                    val s = (seg.start * 1000f).toLong().coerceAtLeast(0L)
+                    val e = (seg.end * 1000f).toLong().coerceAtLeast(s)
+                    if (e > s) DiarizationTurn(startMs = s, endMs = e, speaker = seg.speaker) else null
+                }
+                val speakerCount = turns.map { it.speaker }.distinct().size
+                DiagLog.log("ai: diarization done (turns=${turns.size}, speakers=$speakerCount)")
+                turns
+            } finally {
+                runCatching { diarizer.release() }
+            }
+        }.onFailure { t ->
+            DiagLog.log("ai: diarization failed (${t.javaClass.simpleName}), continuing without speakers")
+        }.getOrDefault(emptyList())
+    }
 
     private fun transcribeSherpaParakeet(
         wavFile: File,
         model: SttModelDescriptor.SherpaParakeet,
         threads: Int,
+        diarization: DiarizationModelDescriptor?,
     ): TranscriptOutput {
-        DiagLog.log("ai: stt sherpa-parakeet init (threads=$threads)")
         val samples = AudioWavDecoder.readWavAsFloatArray(wavFile)
+        val rawTurns = if (diarization != null) runSpeakerDiarization(samples, diarization, threads) else emptyList()
+        DiagLog.log("ai: stt sherpa-parakeet init (threads=$threads)")
         val config = OfflineRecognizerConfig(
             featConfig = FeatureConfig(sampleRate = PcmResampler.TARGET_SAMPLE_RATE, featureDim = 80),
             modelConfig = OfflineModelConfig(
@@ -167,11 +225,16 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
                 recognizer.decode(stream)
                 val result = recognizer.getResult(stream)
                 val fullText = result.text.replace(Regex("""\s+"""), " ").trim()
-                val segments = SherpaTokenSegmenter.toSegments(
+                val baseSegments = SherpaTokenSegmenter.toSegments(
                     fullText = fullText,
                     tokens = result.tokens,
                     timestampsSec = result.timestamps,
                 )
+                val segments = if (rawTurns.isNotEmpty()) {
+                    DiarizationTurnMerger.assignSpeakersToSegments(baseSegments, rawTurns)
+                } else {
+                    baseSegments
+                }
                 val lang = result.lang.trim().takeIf { it.isNotEmpty() }
                 return TranscriptOutput(language = lang, fullText = fullText, segments = segments)
             } finally {
@@ -187,12 +250,19 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
         model: SttModelDescriptor.SherpaWhisper,
         languageCode: String,
         threads: Int,
+        diarization: DiarizationModelDescriptor?,
     ): TranscriptOutput {
         val langArg = languageCode.takeUnless { it.isBlank() || it == "auto" }.orEmpty()
         val samples = AudioWavDecoder.readWavAsFloatArray(wavFile)
-        val windows = AudioWindowSplitter.split(samples, PcmResampler.TARGET_SAMPLE_RATE)
+        val rawTurns = if (diarization != null) runSpeakerDiarization(samples, diarization, threads) else emptyList()
+        val windows = if (rawTurns.isNotEmpty()) {
+            DiarizationTurnMerger.buildWindows(rawTurns, samples, PcmResampler.TARGET_SAMPLE_RATE)
+                .ifEmpty { AudioWindowSplitter.split(samples, PcmResampler.TARGET_SAMPLE_RATE) }
+        } else {
+            AudioWindowSplitter.split(samples, PcmResampler.TARGET_SAMPLE_RATE)
+        }
         DiagLog.log(
-            "ai: stt sherpa-whisper init (threads=$threads, lang=${langArg.ifEmpty { "auto" }}, windows=${windows.size})"
+            "ai: stt sherpa-whisper init (threads=$threads, lang=${langArg.ifEmpty { "auto" }}, windows=${windows.size}, diarized=${rawTurns.isNotEmpty()})"
         )
         if (windows.isEmpty()) return TranscriptOutput(language = langArg.ifEmpty { null }, fullText = "", segments = emptyList())
 
@@ -232,13 +302,22 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
                                 allSegments += seg.copy(
                                     startMs = win.startMs + seg.startMs,
                                     endMs = (win.startMs + seg.endMs).coerceAtMost(win.endMs),
+                                    speaker = win.speaker,
                                 )
                             }
                         } else {
-                            allSegments += io.github.joroizin.callrecorder.data.TranscriptSegment(
+                            val pauses = AudioWindowSplitter.findPauseTimestampsMs(
+                                samples = samples,
+                                startSample = win.startSample,
+                                endSample = win.endSample,
+                                sampleRate = PcmResampler.TARGET_SAMPLE_RATE,
+                            )
+                            allSegments += SentenceSegmentSplitter.splitWindowText(
                                 text = text,
                                 startMs = win.startMs,
                                 endMs = win.endMs,
+                                speaker = win.speaker,
+                                pauseTimestampsMs = pauses,
                             )
                         }
                     }
@@ -262,13 +341,21 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
         wavFile: File,
         model: SttModelDescriptor.WhisperGgml,
         languageCode: String,
+        threads: Int,
+        diarization: DiarizationModelDescriptor?,
     ): TranscriptOutput {
+        val rawTurns = if (diarization != null) {
+            val samples = AudioWavDecoder.readWavAsFloatArray(wavFile)
+            runSpeakerDiarization(samples, diarization, threads)
+        } else {
+            emptyList()
+        }
         val langArg = languageCode.takeUnless { it.isBlank() || it == "auto" }
         DiagLog.log("ai: stt whisper.cpp init (${File(model.rootPath).name}, lang=${langArg ?: "auto"})")
         check(WhisperBridge.initModel(model.rootPath)) {
             "Failed to initialize Whisper model: ${File(model.rootPath).name}"
         }
-        return try {
+        val out = try {
             val rawJson = WhisperBridge.transcribeWavSegments(
                 wavPath = wavFile.absolutePath,
                 language = langArg,
@@ -279,6 +366,11 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
             WhisperOutputParser.parse(rawJson)
         } finally {
             runCatching { WhisperBridge.release() }
+        }
+        return if (rawTurns.isNotEmpty()) {
+            out.copy(segments = DiarizationTurnMerger.assignSpeakersToSegments(out.segments, rawTurns))
+        } else {
+            out
         }
     }
 

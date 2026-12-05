@@ -23,6 +23,8 @@ data class TranscriptSegment(
     val text: String,
     val startMs: Long,
     val endMs: Long,
+    /** 0-based speaker cluster ID when diarization is available (`0` = Speaker 1, `1` = Speaker 2, ...). */
+    val speaker: Int? = null,
 )
 
 data class TranscriptChunk(
@@ -63,12 +65,12 @@ object SegmentJson {
     fun encode(segments: List<TranscriptSegment>): String {
         val arr = JSONArray()
         for (seg in segments) {
-            arr.put(
-                JSONObject()
-                    .put("t", seg.text)
-                    .put("s", seg.startMs)
-                    .put("e", seg.endMs)
-            )
+            val obj = JSONObject()
+                .put("t", seg.text)
+                .put("s", seg.startMs)
+                .put("e", seg.endMs)
+            if (seg.speaker != null) obj.put("sp", seg.speaker)
+            arr.put(obj)
         }
         return arr.toString()
     }
@@ -84,7 +86,8 @@ object SegmentJson {
                 if (text.isNotEmpty()) {
                     val s = o.optLong("s", 0L).coerceAtLeast(0L)
                     val e = o.optLong("e", s).coerceAtLeast(s)
-                    out += TranscriptSegment(text = text, startMs = s, endMs = e)
+                    val sp = if (o.has("sp") && !o.isNull("sp")) o.optInt("sp", -1).takeIf { it >= 0 } else null
+                    out += TranscriptSegment(text = text, startMs = s, endMs = e, speaker = sp)
                 }
             }
             out

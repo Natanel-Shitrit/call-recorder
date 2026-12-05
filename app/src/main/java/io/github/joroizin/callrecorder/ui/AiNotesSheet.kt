@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,11 +33,20 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
@@ -44,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import io.github.joroizin.callrecorder.R
 import io.github.joroizin.callrecorder.ai.MatchReason
 import io.github.joroizin.callrecorder.ai.SearchHit
+import io.github.joroizin.callrecorder.ai.WordSeekEstimator
 import io.github.joroizin.callrecorder.data.AiStatus
 import io.github.joroizin.callrecorder.data.Recording
 import io.github.joroizin.callrecorder.data.TranscriptSegment
@@ -243,7 +254,7 @@ fun AiNotesSheet(
                         )
                         if (recording.segments.isNotEmpty()) {
                             Text(
-                                text = "Tap any line to jump audio",
+                                text = "Tap any word to jump audio",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -252,21 +263,43 @@ fun AiNotesSheet(
 
                     if (recording.segments.isNotEmpty()) {
                         val activePosMs = if (player.currentId == recording.id) player.positionMs.toLong() else -1L
-                        for (seg in recording.segments) {
-                            val isActive = activePosMs >= seg.startMs &&
-                                (seg.endMs <= seg.startMs || activePosMs <= seg.endMs)
-                            TranscriptSegmentRow(
-                                segment = seg,
-                                isActive = isActive,
-                                onSeek = {
-                                    player.playFrom(
-                                        context = context,
-                                        id = recording.id,
-                                        uri = recording.contentUri,
-                                        seekMs = seg.startMs.toInt(),
-                                    )
-                                },
+                        val hasSpeakers = recording.segments.any { it.speaker != null }
+                        val seekAudio: (Long) -> Unit = { targetMs ->
+                            player.playFrom(
+                                context = context,
+                                id = recording.id,
+                                uri = recording.contentUri,
+                                seekMs = targetMs.toInt().coerceAtLeast(0),
                             )
+                        }
+
+                        if (hasSpeakers) {
+                            val speakerGroups = remember(recording.segments) {
+                                groupConsecutiveSpeakerSegments(recording.segments)
+                            }
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                for (group in speakerGroups) {
+                                    SpeakerTurnBubble(
+                                        group = group,
+                                        activePosMs = activePosMs,
+                                        onSeekMs = seekAudio,
+                                    )
+                                }
+                            }
+                        } else {
+                            for (seg in recording.segments) {
+                                val isActive = activePosMs >= seg.startMs &&
+                                    (seg.endMs <= seg.startMs || activePosMs <= seg.endMs)
+                                TranscriptSegmentRow(
+                                    segment = seg,
+                                    isActive = isActive,
+                                    activePosMs = if (isActive) activePosMs else -1L,
+                                    onSeekMs = seekAudio,
+                                )
+                            }
                         }
                     } else {
                         Surface(
@@ -341,11 +374,233 @@ fun AiNotesSheet(
     }
 }
 
+private data class SpeakerTurnGroup(
+    val speaker: Int,
+    val segments: List<TranscriptSegment>,
+) {
+    val startMs: Long get() = segments.first().startMs
+    val endMs: Long get() = segments.last().endMs
+}
+
+private fun groupConsecutiveSpeakerSegments(segments: List<TranscriptSegment>): List<SpeakerTurnGroup> {
+    val groups = ArrayList<SpeakerTurnGroup>()
+    for (seg in segments) {
+        val sp = seg.speaker ?: 0
+        val last = groups.lastOrNull()
+        if (last != null && last.speaker == sp) {
+            groups[groups.lastIndex] = last.copy(segments = last.segments + seg)
+        } else {
+            groups += SpeakerTurnGroup(speaker = sp, segments = listOf(seg))
+        }
+    }
+    return groups
+}
+
+@Composable
+private fun SpeakerTurnBubble(
+    group: SpeakerTurnGroup,
+    activePosMs: Long,
+    onSeekMs: (Long) -> Unit,
+) {
+    val isRightAligned = group.speaker % 2 == 1
+    val isTurnActive = activePosMs >= group.startMs &&
+        (group.endMs <= group.startMs || activePosMs <= group.endMs)
+
+    val containerColor = when (group.speaker % 3) {
+        0 -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isTurnActive) 0.85f else 0.42f)
+        1 -> MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = if (isTurnActive) 0.88f else 0.48f)
+        else -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = if (isTurnActive) 0.85f else 0.45f)
+    }
+    val badgeBg = when (group.speaker % 3) {
+        0 -> if (isTurnActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+        1 -> if (isTurnActive) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.tertiary.copy(alpha = 0.16f)
+        else -> if (isTurnActive) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.secondary.copy(alpha = 0.16f)
+    }
+    val badgeFg = when (group.speaker % 3) {
+        0 -> if (isTurnActive) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary
+        1 -> if (isTurnActive) MaterialTheme.colorScheme.onTertiary else MaterialTheme.colorScheme.tertiary
+        else -> if (isTurnActive) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.secondary
+    }
+    val wordHighlightBg = when (group.speaker % 3) {
+        0 -> MaterialTheme.colorScheme.primary.copy(alpha = 0.24f)
+        1 -> MaterialTheme.colorScheme.tertiary.copy(alpha = 0.24f)
+        else -> MaterialTheme.colorScheme.secondary.copy(alpha = 0.24f)
+    }
+    val bubbleShape = if (isRightAligned) {
+        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 18.dp, bottomEnd = 6.dp)
+    } else {
+        RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 6.dp)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(
+                start = if (isRightAligned) 24.dp else 0.dp,
+                end = if (isRightAligned) 0.dp else 24.dp,
+            ),
+        contentAlignment = if (isRightAligned) Alignment.CenterEnd else Alignment.CenterStart,
+    ) {
+        Surface(
+            shape = bubbleShape,
+            color = containerColor,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 13.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                // Header pill: Speaker N · MM:SS (tap to jump to turn start)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.clickable { onSeekMs(group.startMs) },
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = badgeBg,
+                    ) {
+                        Text(
+                            text = "Speaker ${group.speaker + 1}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = badgeFg,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                    Text(
+                        text = RecordingsListBuilder.formatDurationFast(group.startMs),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                // Sentences inside this turn — every word is tappable for fine-grained audio seeking.
+                val showSubTimestamps = group.segments.size > 1
+                for (seg in group.segments) {
+                    val segActive = activePosMs >= seg.startMs &&
+                        (seg.endMs <= seg.startMs || activePosMs <= seg.endMs)
+                    val rowBg = if (segActive && showSubTimestamps) {
+                        MaterialTheme.colorScheme.surface.copy(alpha = 0.50f)
+                    } else {
+                        Color.Transparent
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(rowBg)
+                            .padding(
+                                horizontal = if (showSubTimestamps) 4.dp else 0.dp,
+                                vertical = if (showSubTimestamps) 2.dp else 0.dp,
+                            ),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (showSubTimestamps) {
+                            Text(
+                                text = RecordingsListBuilder.formatDurationFast(seg.startMs),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (segActive) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f)
+                                },
+                                modifier = Modifier
+                                    .clickable { onSeekMs(seg.startMs) }
+                                    .padding(top = 3.dp),
+                            )
+                        }
+                        WordSeekableText(
+                            segment = seg,
+                            activePosMs = if (segActive) activePosMs else -1L,
+                            highlightColor = wordHighlightBg,
+                            onSeekMs = onSeekMs,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WordSeekableText(
+    segment: TranscriptSegment,
+    activePosMs: Long,
+    highlightColor: Color,
+    onSeekMs: (Long) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    var layoutResult by remember(segment.text) { mutableStateOf<TextLayoutResult?>(null) }
+    var tappedRange by remember(segment.text) { mutableStateOf<IntRange?>(null) }
+
+    // Highlight either the currently playing estimated word or the last tapped word.
+    val activeRange = remember(segment.text, segment.startMs, segment.endMs, activePosMs, tappedRange) {
+        if (activePosMs >= segment.startMs && segment.endMs > segment.startMs && activePosMs <= segment.endMs) {
+            val frac = ((activePosMs - segment.startMs).toDouble() / (segment.endMs - segment.startMs).toDouble())
+                .coerceIn(0.0, 0.999)
+            val estChar = (segment.text.length * frac).toInt().coerceIn(0, (segment.text.length - 1).coerceAtLeast(0))
+            val target = WordSeekEstimator.estimateForCharOffset(segment.text, estChar, segment.startMs, segment.endMs)
+            target.wordStartChar until target.wordEndChar
+        } else {
+            tappedRange
+        }
+    }
+
+    val annotated = remember(segment.text, activeRange, highlightColor) {
+        buildAnnotatedString {
+            append(segment.text)
+            if (activeRange != null && activeRange.first in segment.text.indices && activeRange.last < segment.text.length) {
+                addStyle(
+                    style = SpanStyle(
+                        background = highlightColor,
+                        fontWeight = FontWeight.SemiBold,
+                    ),
+                    start = activeRange.first,
+                    end = activeRange.last + 1,
+                )
+            }
+        }
+    }
+
+    Text(
+        text = annotated,
+        style = MaterialTheme.typography.bodyMedium.copy(
+            textDirection = TextDirection.Content,
+        ),
+        color = MaterialTheme.colorScheme.onSurface,
+        onTextLayout = { layoutResult = it },
+        modifier = modifier.pointerInput(segment.text, segment.startMs, segment.endMs) {
+            detectTapGestures { offset ->
+                val layout = layoutResult
+                if (layout != null && segment.text.isNotEmpty()) {
+                    val charOffset = layout.getOffsetForPosition(offset)
+                    val target = WordSeekEstimator.estimateForCharOffset(
+                        text = segment.text,
+                        charOffset = charOffset,
+                        startMs = segment.startMs,
+                        endMs = segment.endMs,
+                    )
+                    tappedRange = target.wordStartChar until target.wordEndChar
+                    onSeekMs(target.seekMs)
+                } else {
+                    onSeekMs(segment.startMs)
+                }
+            }
+        },
+    )
+}
+
 @Composable
 private fun TranscriptSegmentRow(
     segment: TranscriptSegment,
     isActive: Boolean,
-    onSeek: () -> Unit,
+    activePosMs: Long,
+    onSeekMs: (Long) -> Unit,
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -354,9 +609,7 @@ private fun TranscriptSegmentRow(
         } else {
             MaterialTheme.colorScheme.surfaceContainerLow
         },
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onSeek),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
             modifier = Modifier
@@ -372,6 +625,7 @@ private fun TranscriptSegmentRow(
                 } else {
                     MaterialTheme.colorScheme.surfaceContainerHighest
                 },
+                modifier = Modifier.clickable { onSeekMs(segment.startMs) },
             ) {
                 Text(
                     text = RecordingsListBuilder.formatDurationFast(segment.startMs),
@@ -384,12 +638,11 @@ private fun TranscriptSegmentRow(
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                 )
             }
-            Text(
-                text = segment.text,
-                style = MaterialTheme.typography.bodyMedium.copy(
-                    textDirection = TextDirection.Content,
-                ),
-                color = MaterialTheme.colorScheme.onSurface,
+            WordSeekableText(
+                segment = segment,
+                activePosMs = activePosMs,
+                highlightColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+                onSeekMs = onSeekMs,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -521,9 +774,19 @@ private fun buildCopyableNotesText(rec: Recording): String = buildString {
         appendLine("Key points:")
         for (p in rec.keyPoints) appendLine("- $p")
     }
-    rec.transcript?.takeIf { it.isNotBlank() }?.let {
+    if (rec.segments.any { it.speaker != null }) {
         appendLine()
         appendLine("Transcript:")
-        appendLine(it)
+        for (seg in rec.segments) {
+            val ts = RecordingsListBuilder.formatDurationFast(seg.startMs)
+            val sp = seg.speaker?.let { "Speaker ${it + 1}" } ?: "Speaker"
+            appendLine("[$ts] $sp: ${seg.text}")
+        }
+    } else {
+        rec.transcript?.takeIf { it.isNotBlank() }?.let {
+            appendLine()
+            appendLine("Transcript:")
+            appendLine(it)
+        }
     }
 }.trim()

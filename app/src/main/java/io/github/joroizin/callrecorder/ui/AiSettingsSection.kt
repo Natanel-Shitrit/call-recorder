@@ -83,6 +83,12 @@ fun AiSettingsSection(modifier: Modifier = Modifier) {
         app.modelManager.resolveSttDescriptor(settings.sttModelPath)
     }
     val sttSize = remember(settings.sttModelPath) { app.modelManager.sizeBytes(settings.sttModelPath) }
+    val diarizationDescriptor = remember(settings.diarizationModelPath) {
+        app.modelManager.resolveDiarizationDescriptor(settings.diarizationModelPath)
+    }
+    val diarizationSize = remember(settings.diarizationModelPath) {
+        app.modelManager.sizeBytes(settings.diarizationModelPath)
+    }
     val llmSize = remember(settings.llmModelPath) { app.modelManager.sizeBytes(settings.llmModelPath) }
     val embedSize = remember(settings.embedModelPath) { app.modelManager.sizeBytes(settings.embedModelPath) }
 
@@ -128,6 +134,25 @@ fun AiSettingsSection(modifier: Modifier = Modifier) {
                 Toast.makeText(context, "ONNX STT folder imported", Toast.LENGTH_SHORT).show()
             }.onFailure { err ->
                 Toast.makeText(context, err.message ?: "Folder import failed", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    val diarizationFolderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        importingSlot = ModelSlot.DIARIZATION
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching { app.modelManager.importDiarizationDirectory(uri) }
+            }
+            importingSlot = null
+            result.onSuccess { imported ->
+                app.settings.update {
+                    it.copy(diarizationModelPath = imported.path, diarizationModelName = imported.displayName)
+                }
+                Toast.makeText(context, "Speaker diarization folder imported", Toast.LENGTH_SHORT).show()
+            }.onFailure { err ->
+                Toast.makeText(context, err.message ?: "Diarization import failed", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -287,6 +312,36 @@ fun AiSettingsSection(modifier: Modifier = Modifier) {
                     }
                 }
             }
+
+            AiDivider()
+
+            // 2b. Speaker Separation (Diarization) slot (pyannote + 3D-Speaker ONNX folder)
+            ModelSlotBlock(
+                title = "Speaker Separation",
+                badge = if (diarizationDescriptor != null) "pyannote · 3D-Speaker" else null,
+                modelName = settings.diarizationModelName,
+                sizeBytes = diarizationSize,
+                placeholder = "Optional: import a sherpa-onnx diarization folder (pyannote segmentation + speaker embedding .onnx, ~28 MB) to separate speakers into chat bubbles.",
+                importing = importingSlot == ModelSlot.DIARIZATION,
+                actions = {
+                    FilledTonalButton(
+                        enabled = importingSlot == null,
+                        onClick = { diarizationFolderLauncher.launch(null) },
+                    ) { Text(if (settings.hasDiarizationModel) "Change folder" else "Import folder") }
+                    if (settings.hasDiarizationModel) {
+                        TextButton(
+                            enabled = importingSlot == null,
+                            onClick = {
+                                val old = settings.diarizationModelPath
+                                app.settings.update {
+                                    it.copy(diarizationModelPath = null, diarizationModelName = null)
+                                }
+                                scope.launch(Dispatchers.IO) { app.modelManager.deleteModel(old) }
+                            },
+                        ) { Text("Remove") }
+                    }
+                },
+            )
 
             AiDivider()
 
