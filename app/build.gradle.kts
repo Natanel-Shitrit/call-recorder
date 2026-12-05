@@ -15,6 +15,7 @@ val localProps = Properties().apply {
 // local.properties (git-ignored). Without them every build is signed with the Android debug key.
 val releaseStoreFile = localProps.getProperty("signing.storeFile")?.let { rootProject.file(it) }
 val hasReleaseSigning = releaseStoreFile?.exists() == true
+val includeX86 = providers.gradleProperty("includeX86_64").orNull.toBoolean()
 
 android {
     namespace = "io.github.joroizin.callrecorder"
@@ -26,6 +27,11 @@ android {
         targetSdk = 36
         versionCode = 4
         versionName = "2.0"
+
+        ndk {
+            // Pixel & GrapheneOS hardware is arm64-v8a; pass -PincludeX86_64=true for x86_64 emulators.
+            abiFilters += if (includeX86) listOf("arm64-v8a", "x86_64") else listOf("arm64-v8a")
+        }
     }
 
     signingConfigs {
@@ -51,6 +57,14 @@ android {
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = appSigning
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // Required so LiteRT's Google Tensor NPU dispatch library (libLiteRtDispatch_GoogleTensor.so)
+            // is extracted into applicationInfo.nativeLibraryDir on Pixel 10+ (Tensor G5+).
+            useLegacyPackaging = true
         }
     }
 
@@ -82,7 +96,17 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.material3)
+    implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.kotlinx.coroutines.android)
 
+    // On-device AI runtimes (100% offline, zero Play Services, GrapheneOS MTE-verified)
+    implementation(libs.llamatik.core)
+    implementation(libs.sherpa.onnx) {
+        artifact { type = "aar" }
+    }
+    implementation(libs.litertlm.android)
+    implementation(libs.litert.npu.google.tensor)
+
     testImplementation(libs.junit)
+    testImplementation(libs.org.json)
 }
