@@ -120,8 +120,11 @@ class CallProcessingCoordinator(
         val cfg = settings.flow.value
 
         try {
-            var transcript = rec.transcript.orEmpty()
-            var segments = rec.segments
+            if (force) {
+                store.clearAiNotes(recordingId)
+            }
+            var transcript = if (force) "" else rec.transcript.orEmpty()
+            var segments = if (force) emptyList() else rec.segments
 
             // Stage 1: Audio decode + optional Diarization + Speech-to-Text
             if (force || transcript.isBlank()) {

@@ -255,25 +255,32 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
         val langArg = languageCode.takeUnless { it.isBlank() || it == "auto" }.orEmpty()
         val samples = AudioWavDecoder.readWavAsFloatArray(wavFile)
         val rawTurns = if (diarization != null) runSpeakerDiarization(samples, diarization, threads) else emptyList()
-        val windows = if (rawTurns.isNotEmpty()) {
-            DiarizationTurnMerger.buildWindows(rawTurns, samples, PcmResampler.TARGET_SAMPLE_RATE)
-                .ifEmpty { AudioWindowSplitter.split(samples, PcmResampler.TARGET_SAMPLE_RATE) }
-        } else {
-            AudioWindowSplitter.split(samples, PcmResampler.TARGET_SAMPLE_RATE)
-        }
+
+        // Always feed Whisper full ~16-24s conversational windows (never tiny clipped diarization slices)
+        // so it preserves full context, runs 5-8x faster, and never clips trailing words at turn edges.
+        // Keep maxWindowSec <= 24 so 24s + 0.5s trailing silence + 3.0s tailPaddings <= Whisper's 30s limit.
+        val windows = AudioWindowSplitter.split(
+            samples = samples,
+            sampleRate = PcmResampler.TARGET_SAMPLE_RATE,
+            minWindowSec = 16,
+            maxWindowSec = 24,
+        )
+        val featureDim = ModelFormatDetector.detectWhisperFeatureDim(model.encoderPath, model.rootPath)
         DiagLog.log(
-            "ai: stt sherpa-whisper init (threads=$threads, lang=${langArg.ifEmpty { "auto" }}, windows=${windows.size}, diarized=${rawTurns.isNotEmpty()})"
+            "ai: stt sherpa-whisper init (threads=$threads, mels=$featureDim, lang=${langArg.ifEmpty { "auto" }}, windows=${windows.size}, diarized=${rawTurns.isNotEmpty()})"
         )
         if (windows.isEmpty()) return TranscriptOutput(language = langArg.ifEmpty { null }, fullText = "", segments = emptyList())
 
         val config = OfflineRecognizerConfig(
-            featConfig = FeatureConfig(sampleRate = PcmResampler.TARGET_SAMPLE_RATE, featureDim = 80),
+            featConfig = FeatureConfig(sampleRate = PcmResampler.TARGET_SAMPLE_RATE, featureDim = featureDim),
             modelConfig = OfflineModelConfig(
                 whisper = OfflineWhisperModelConfig(
                     encoder = model.encoderPath,
                     decoder = model.decoderPath,
                     language = langArg,
                     task = "transcribe",
+                    tailPaddings = 300,
+                    enableSegmentTimestamps = true,
                 ),
                 tokens = model.tokensPath,
                 numThreads = threads,
@@ -283,12 +290,15 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
         val recognizer = OfflineRecognizer(assetManager = null, config = config)
         val allSegments = ArrayList<io.github.joroizin.callrecorder.data.TranscriptSegment>()
         var detectedLang = langArg
+        val trailingSilenceSamples = PcmResampler.TARGET_SAMPLE_RATE / 2 // 0.5 s silence tail prevents cutting off final word
         try {
             for ((idx, win) in windows.withIndex()) {
-                val slice = samples.copyOfRange(win.startSample, win.endSample)
+                val sliceLen = win.endSample - win.startSample
+                val paddedSlice = FloatArray(sliceLen + trailingSilenceSamples)
+                samples.copyInto(paddedSlice, destinationOffset = 0, startIndex = win.startSample, endIndex = win.endSample)
                 val stream = recognizer.createStream()
                 try {
-                    stream.acceptWaveform(slice, PcmResampler.TARGET_SAMPLE_RATE)
+                    stream.acceptWaveform(paddedSlice, PcmResampler.TARGET_SAMPLE_RATE)
                     recognizer.decode(stream)
                     val result = recognizer.getResult(stream)
                     val text = result.text.replace(Regex("""\s+"""), " ").trim()
@@ -302,35 +312,44 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
                                 allSegments += seg.copy(
                                     startMs = win.startMs + seg.startMs,
                                     endMs = (win.startMs + seg.endMs).coerceAtMost(win.endMs),
-                                    speaker = win.speaker,
                                 )
                             }
                         } else {
-                            val pauses = AudioWindowSplitter.findPauseTimestampsMs(
+                            val audioPauses = AudioWindowSplitter.findPauseTimestampsMs(
                                 samples = samples,
                                 startSample = win.startSample,
                                 endSample = win.endSample,
                                 sampleRate = PcmResampler.TARGET_SAMPLE_RATE,
                             )
+                            val speakerBoundaries = rawTurns
+                                .flatMap { listOf(it.startMs, it.endMs) }
+                                .filter { it > win.startMs + 300L && it < win.endMs - 300L }
                             allSegments += SentenceSegmentSplitter.splitWindowText(
                                 text = text,
                                 startMs = win.startMs,
                                 endMs = win.endMs,
-                                speaker = win.speaker,
-                                pauseTimestampsMs = pauses,
+                                speaker = null,
+                                pauseTimestampsMs = (audioPauses + speakerBoundaries).distinct().sorted(),
                             )
                         }
                     }
-                    DiagLog.log("ai: stt sherpa-whisper window ${idx + 1}/${windows.size} done")
+                    DiagLog.log(
+                        "ai: stt sherpa-whisper window ${idx + 1}/${windows.size} done (toks=${result.tokens.size}, ts=${result.timestamps.size})"
+                    )
                 } finally {
                     runCatching { stream.release() }
                 }
             }
-            val fullText = allSegments.joinToString(" ") { it.text }.trim()
+            val taggedSegments = if (rawTurns.isNotEmpty()) {
+                DiarizationTurnMerger.assignSpeakersToSegments(allSegments, rawTurns)
+            } else {
+                allSegments
+            }
+            val fullText = taggedSegments.joinToString(" ") { it.text }.trim()
             return TranscriptOutput(
                 language = detectedLang.takeIf { it.isNotEmpty() },
                 fullText = fullText,
-                segments = allSegments,
+                segments = taggedSegments,
             )
         } finally {
             runCatching { recognizer.release() }
@@ -400,6 +419,7 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
             "Failed to initialize GGUF model: ${File(modelPath).name}"
         }
         return try {
+            runCatching { LlamaBridge.sessionReset() }
             val contextBlock = SummaryParser.prepareContext(transcript)
             val userPrompt = SummaryParser.buildUserPrompt(callTitle)
             val raw = LlamaBridge.generateWithContext(
@@ -409,6 +429,7 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
             )
             SummaryParser.parse(raw)
         } finally {
+            runCatching { LlamaBridge.sessionReset() }
             runCatching { LlamaBridge.shutdown() }
         }
     }
@@ -430,6 +451,7 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
         )
         if (!LlamaBridge.initGenerateModel(modelPath)) return ""
         return try {
+            runCatching { LlamaBridge.sessionReset() }
             LlamaBridge.generateWithContext(
                 systemPrompt = "Extract 4 to 8 short search keywords or synonyms in the SAME language as the user's query to find matching phone call transcripts. Output ONLY a comma-separated list of words.",
                 contextBlock = "",
@@ -438,6 +460,7 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
         } catch (_: Exception) {
             ""
         } finally {
+            runCatching { LlamaBridge.sessionReset() }
             runCatching { LlamaBridge.shutdown() }
         }
     }

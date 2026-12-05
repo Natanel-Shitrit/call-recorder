@@ -348,6 +348,39 @@ class RecordingStore(context: Context) {
         patchRecordingInMemory(id) { it.copy(aiStatus = status, aiError = error?.take(400)) }
     }
 
+    /** Clears all saved AI notes, segments, chunks, and FTS entry for [id] before a forced re-process. */
+    @Synchronized
+    fun clearAiNotes(id: Long) {
+        val wdb = db.writableDatabase
+        wdb.beginTransaction()
+        try {
+            val cv = ContentValues(6).apply {
+                putNull("transcript")
+                putNull("transcript_segments")
+                putNull("language")
+                putNull("summary")
+                putNull("key_points")
+                putNull("ai_error")
+            }
+            wdb.update(TABLE, cv, "id = ?", arrayOf(id.toString()))
+            wdb.delete(CHUNKS_TABLE, "recording_id = ?", arrayOf(id.toString()))
+            deleteFtsRow(wdb, id)
+            wdb.setTransactionSuccessful()
+        } finally {
+            wdb.endTransaction()
+        }
+        patchRecordingInMemory(id) {
+            it.copy(
+                transcript = null,
+                segments = emptyList(),
+                language = null,
+                summary = null,
+                keyPoints = emptyList(),
+                aiError = null,
+            )
+        }
+    }
+
     /** Saves transcription output (full text + timestamped segments + detected language). */
     @Synchronized
     fun saveTranscript(

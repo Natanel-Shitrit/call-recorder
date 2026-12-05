@@ -131,4 +131,22 @@ class AiCapabilitiesAndFormatTest {
         )
         assertEquals(null, rejectedStt)
     }
+
+    @Test
+    fun detectsWhisperFeatureDimForLargeV3TurboVsBase() {
+        assertEquals(
+            128,
+            ModelFormatDetector.detectWhisperFeatureDim(
+                encoderPath = "/data/models/stt_ivrit-whisper-large-v3-turbo-hebrew-sherpa/encoder.int8.onnx",
+                rootPath = "/data/models/stt_ivrit-whisper-large-v3-turbo-hebrew-sherpa",
+            )
+        )
+        assertEquals(
+            80,
+            ModelFormatDetector.detectWhisperFeatureDim(
+                encoderPath = "/data/models/stt_whisper-base/base-encoder.int8.onnx",
+                rootPath = "/data/models/stt_whisper-base",
+            )
+        )
+    }
 }

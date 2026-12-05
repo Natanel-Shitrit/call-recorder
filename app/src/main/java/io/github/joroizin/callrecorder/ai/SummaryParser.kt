@@ -12,9 +12,9 @@ data class SummaryResult(
  */
 object SummaryParser {
     const val SYSTEM_PROMPT =
-        "You summarize phone call transcripts accurately and concisely. " +
+        "You summarize a single phone call transcript accurately and concisely. " +
             "Always respond in the SAME language as the transcript. " +
-            "Never invent facts not present in the transcript. " +
+            "Use ONLY facts explicitly stated in the provided transcript; never invent, assume, or borrow details from anywhere else. " +
             "Format your answer strictly as:\n" +
             "SUMMARY: <1-2 sentence overview>\n" +
             "KEY_POINTS:\n" +

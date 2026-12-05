@@ -158,6 +158,19 @@ object ModelFormatDetector {
         )
     }
 
+    /**
+     * Detects the expected mel-filterbank dimension for a Whisper ONNX encoder:
+     * Whisper `large-v3` and `large-v3-turbo` require `128` mel bins, whereas older Whisper sizes
+     * (`tiny`, `base`, `small`, `medium`, `large-v1/v2`) use `80`.
+     */
+    fun detectWhisperFeatureDim(encoderPath: String, rootPath: String = ""): Int {
+        val combined = "$rootPath/$encoderPath".lowercase()
+        if (combined.contains("large-v3") || combined.contains("large_v3") || combined.contains("turbo")) {
+            return 128
+        }
+        return 80
+    }
+
     private fun joinPath(dir: String, file: String): String =
         if (dir.endsWith("/")) "$dir$file" else "$dir/$file"
 }
