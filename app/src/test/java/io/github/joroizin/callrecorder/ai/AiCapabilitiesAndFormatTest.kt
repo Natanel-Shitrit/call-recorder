@@ -149,4 +149,14 @@ class AiCapabilitiesAndFormatTest {
             )
         )
     }
+
+    @Test
+    fun appliesAppropriateEmbeddingPrefixesByModelFamily() {
+        assertEquals("search_document: שלום", ModelFormatDetector.formatEmbedDocument("nomic-embed-text-v1.5.gguf", "שלום"))
+        assertEquals("search_query: שלום", ModelFormatDetector.formatEmbedQuery("nomic-embed-text-v1.5.gguf", "שלום"))
+        assertEquals("passage: שלום", ModelFormatDetector.formatEmbedDocument("multilingual-e5-base.gguf", "שלום"))
+        assertEquals("query: שלום", ModelFormatDetector.formatEmbedQuery("multilingual-e5-base.gguf", "שלום"))
+        assertEquals("שלום", ModelFormatDetector.formatEmbedDocument("bge-m3-Q4_K_M.gguf", "שלום"))
+        assertEquals("שלום", ModelFormatDetector.formatEmbedQuery("bge-m3-Q4_K_M.gguf", "שלום"))
+    }
 }

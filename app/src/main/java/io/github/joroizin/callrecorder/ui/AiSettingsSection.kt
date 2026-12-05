@@ -343,6 +343,38 @@ fun AiSettingsSection(modifier: Modifier = Modifier) {
                 },
             )
 
+            AnimatedVisibility(visible = settings.hasDiarizationModel) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
+                ) {
+                    Text(
+                        text = "Expected callers (2 speakers recommended for phone calls)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val speakerChoices = listOf(
+                            2 to "2 speakers",
+                            3 to "3 speakers",
+                            0 to "Auto-detect",
+                        )
+                        for ((count, label) in speakerChoices) {
+                            FilterChip(
+                                selected = settings.diarizationSpeakers == count,
+                                onClick = { app.settings.update { it.copy(diarizationSpeakers = count) } },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
+                }
+            }
+
             AiDivider()
 
             // 3. LLM Summarization slot (GGUF llama.cpp OR LiteRT-LM NPU/GPU/CPU)

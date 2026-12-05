@@ -171,6 +171,25 @@ object ModelFormatDetector {
         return 80
     }
 
+    /** Formats document/query text with model-appropriate prefixes (`nomic` vs `e5` vs raw for `bge-m3`). */
+    fun formatEmbedDocument(embedModelPath: String, text: String): String {
+        val lower = embedModelPath.lowercase()
+        return when {
+            lower.contains("nomic") -> "search_document: $text"
+            lower.contains("e5") -> "passage: $text"
+            else -> text
+        }
+    }
+
+    fun formatEmbedQuery(embedModelPath: String, query: String): String {
+        val lower = embedModelPath.lowercase()
+        return when {
+            lower.contains("nomic") -> "search_query: $query"
+            lower.contains("e5") -> "query: $query"
+            else -> query
+        }
+    }
+
     private fun joinPath(dir: String, file: String): String =
         if (dir.endsWith("/")) "$dir$file" else "$dir/$file"
 }

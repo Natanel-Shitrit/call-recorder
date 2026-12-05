@@ -155,6 +155,7 @@ class CallProcessingCoordinator(
                         languageCode = cfg.sttLanguage,
                         threadOverride = cfg.sttThreads,
                         diarization = diarizationDescriptor,
+                        diarizationSpeakers = cfg.diarizationSpeakers,
                         onProgress = { detail, stageFraction ->
                             val overall = stageFraction?.let { (0.04f + it.coerceIn(0f, 1f) * (sttWeight - 0.04f)) }
                             updateProgress(recordingId, AiStatus.TRANSCRIBING, detail = detail, progress = overall)
@@ -218,7 +219,7 @@ class CallProcessingCoordinator(
             val embedPath = cfg.embedModelPath?.takeIf { File(it).exists() }
             val finalChunks = if (embedPath != null && baseChunks.isNotEmpty()) {
                 val vectors = embeddingEngine.embedTexts(
-                    texts = baseChunks.map { "search_document: ${it.text}" },
+                    texts = baseChunks.map { ModelFormatDetector.formatEmbedDocument(embedPath, it.text) },
                     embedModelPath = embedPath,
                 )
                 baseChunks.mapIndexed { idx, chunk ->
@@ -254,7 +255,7 @@ class CallProcessingCoordinator(
             if (baseChunks.isEmpty()) return@withContext
             updateProgress(recordingId, AiStatus.INDEXING, detail = "Embedding ${baseChunks.size} chunks…", progress = 0.55f)
             val vectors = embeddingEngine.embedTexts(
-                texts = baseChunks.map { "search_document: ${it.text}" },
+                texts = baseChunks.map { ModelFormatDetector.formatEmbedDocument(embedPath, it.text) },
                 embedModelPath = embedPath,
             )
             val embedded = baseChunks.mapIndexed { idx, chunk ->
@@ -293,7 +294,7 @@ class CallProcessingCoordinator(
             val embedPath = cfg.embedModelPath?.takeIf { File(it).exists() }
             val queryVector = if (embedPath != null && chunks.any { it.embedding != null }) {
                 runCatching {
-                    embeddingEngine.embedQuery("search_query: $trimmed", embedPath)
+                    embeddingEngine.embedQuery(ModelFormatDetector.formatEmbedQuery(embedPath, trimmed), embedPath)
                 }.getOrNull()
             } else {
                 null

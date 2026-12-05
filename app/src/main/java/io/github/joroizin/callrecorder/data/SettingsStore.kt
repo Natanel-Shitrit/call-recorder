@@ -42,6 +42,8 @@ data class AppSettings(
     /** Optional folder containing pyannote segmentation ONNX + speaker embedding ONNX for speaker separation. */
     val diarizationModelPath: String? = null,
     val diarizationModelName: String? = null,
+    /** Expected speaker count for diarization (`2` = standard phone call, `3` = 3-way, `0` = auto-detect). */
+    val diarizationSpeakers: Int = 2,
     /** Automatically queue newly synced calls for on-device AI processing when an STT model is configured. */
     val autoProcessNewCalls: Boolean = false,
     /** Require the phone to be charging before WorkManager starts background AI jobs. */
@@ -81,6 +83,7 @@ class SettingsStore(context: Context) {
             embedModelName = prefs.getString("embedModelName", d.embedModelName),
             diarizationModelPath = prefs.getString("diarizationModelPath", d.diarizationModelPath),
             diarizationModelName = prefs.getString("diarizationModelName", d.diarizationModelName),
+            diarizationSpeakers = prefs.getInt("diarizationSpeakers", d.diarizationSpeakers),
             autoProcessNewCalls = prefs.getBoolean("autoProcessNewCalls", d.autoProcessNewCalls),
             processOnlyWhileCharging = prefs.getBoolean("processOnlyWhileCharging", d.processOnlyWhileCharging),
         )
@@ -106,6 +109,7 @@ class SettingsStore(context: Context) {
             .putString("embedModelName", v.embedModelName)
             .putString("diarizationModelPath", v.diarizationModelPath)
             .putString("diarizationModelName", v.diarizationModelName)
+            .putInt("diarizationSpeakers", v.diarizationSpeakers)
             .putBoolean("autoProcessNewCalls", v.autoProcessNewCalls)
             .putBoolean("processOnlyWhileCharging", v.processOnlyWhileCharging)
             .apply()

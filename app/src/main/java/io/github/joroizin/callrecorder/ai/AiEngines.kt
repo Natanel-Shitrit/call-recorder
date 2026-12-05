@@ -32,6 +32,7 @@ interface TranscriptionEngine {
         languageCode: String,
         threadOverride: Int = 0,
         diarization: DiarizationModelDescriptor? = null,
+        diarizationSpeakers: Int = 2,
         onProgress: (detail: String, fraction: Float?) -> Unit = { _, _ -> },
     ): TranscriptOutput
 }
@@ -75,14 +76,15 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
         languageCode: String,
         threadOverride: Int,
         diarization: DiarizationModelDescriptor?,
+        diarizationSpeakers: Int,
         onProgress: (detail: String, fraction: Float?) -> Unit,
     ): TranscriptOutput = lock.withLock {
         unloadEmbedIfNeeded()
         val threads = AiCapabilities.recommendedSttThreads(availableCores, threadOverride)
         when (model) {
-            is SttModelDescriptor.SherpaParakeet -> transcribeSherpaParakeet(wavFile, model, threads, diarization, onProgress)
-            is SttModelDescriptor.SherpaWhisper -> transcribeSherpaWhisper(wavFile, model, languageCode, threads, diarization, onProgress)
-            is SttModelDescriptor.WhisperGgml -> transcribeWhisperCpp(wavFile, model, languageCode, threads, diarization, onProgress)
+            is SttModelDescriptor.SherpaParakeet -> transcribeSherpaParakeet(wavFile, model, threads, diarization, diarizationSpeakers, onProgress)
+            is SttModelDescriptor.SherpaWhisper -> transcribeSherpaWhisper(wavFile, model, languageCode, threads, diarization, diarizationSpeakers, onProgress)
+            is SttModelDescriptor.WhisperGgml -> transcribeWhisperCpp(wavFile, model, languageCode, threads, diarization, diarizationSpeakers, onProgress)
         }
     }
 
@@ -156,8 +158,13 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
         samples: FloatArray,
         diarization: DiarizationModelDescriptor,
         threads: Int,
+        expectedSpeakers: Int,
     ): List<DiarizationTurn> {
-        DiagLog.log("ai: diarization start (threads=$threads)")
+        val numClusters = if (expectedSpeakers > 0) expectedSpeakers else -1
+        // When auto-detecting on cellular audio, use a looser threshold (0.80) so telephony compression
+        // and echo don't fragment 2 callers into 5-7 phantom speakers.
+        val clusterThreshold = if (numClusters > 0) 0.5f else 0.80f
+        DiagLog.log("ai: diarization start (threads=$threads, numClusters=$numClusters, threshold=$clusterThreshold)")
         return runCatching {
             val config = OfflineSpeakerDiarizationConfig(
                 segmentation = OfflineSpeakerSegmentationModelConfig(
@@ -171,8 +178,8 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
                     provider = "cpu",
                 ),
                 clustering = FastClusteringConfig(
-                    numClusters = -1,
-                    threshold = 0.55f,
+                    numClusters = numClusters,
+                    threshold = clusterThreshold,
                 ),
                 minDurationOn = 0.3f,
                 minDurationOff = 0.5f,
@@ -201,12 +208,13 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
         model: SttModelDescriptor.SherpaParakeet,
         threads: Int,
         diarization: DiarizationModelDescriptor?,
+        diarizationSpeakers: Int,
         onProgress: (detail: String, fraction: Float?) -> Unit,
     ): TranscriptOutput {
         val samples = AudioWavDecoder.readWavAsFloatArray(wavFile)
         val rawTurns = if (diarization != null) {
             onProgress("Separating speakers…", 0.08f)
-            runSpeakerDiarization(samples, diarization, threads)
+            runSpeakerDiarization(samples, diarization, threads, diarizationSpeakers)
         } else {
             emptyList()
         }
@@ -260,13 +268,14 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
         languageCode: String,
         threads: Int,
         diarization: DiarizationModelDescriptor?,
+        diarizationSpeakers: Int,
         onProgress: (detail: String, fraction: Float?) -> Unit,
     ): TranscriptOutput {
         val langArg = languageCode.takeUnless { it.isBlank() || it == "auto" }.orEmpty()
         val samples = AudioWavDecoder.readWavAsFloatArray(wavFile)
         val rawTurns = if (diarization != null) {
             onProgress("Separating speakers…", 0.08f)
-            runSpeakerDiarization(samples, diarization, threads)
+            runSpeakerDiarization(samples, diarization, threads, diarizationSpeakers)
         } else {
             emptyList()
         }
@@ -389,12 +398,13 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
         languageCode: String,
         threads: Int,
         diarization: DiarizationModelDescriptor?,
+        diarizationSpeakers: Int,
         onProgress: (detail: String, fraction: Float?) -> Unit,
     ): TranscriptOutput {
         val rawTurns = if (diarization != null) {
             onProgress("Separating speakers…", 0.08f)
             val samples = AudioWavDecoder.readWavAsFloatArray(wavFile)
-            runSpeakerDiarization(samples, diarization, threads)
+            runSpeakerDiarization(samples, diarization, threads, diarizationSpeakers)
         } else {
             emptyList()
         }
