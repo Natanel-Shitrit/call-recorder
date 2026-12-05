@@ -205,3 +205,95 @@ object TranscriptChunker {
         return chunks
     }
 }
+
+data class AudioWindow(
+    val startSample: Int,
+    val endSample: Int,
+    val startMs: Long,
+    val endMs: Long,
+)
+
+/**
+ * Splits long 16 kHz mono float audio into ~28 s windows (under Whisper's 30 s encoder limit),
+ * choosing the lowest-energy pause in the `[22 s .. 29 s]` search zone so words aren't cut in half.
+ */
+object AudioWindowSplitter {
+    fun split(
+        samples: FloatArray,
+        sampleRate: Int = PcmResampler.TARGET_SAMPLE_RATE,
+        minWindowSec: Int = 22,
+        maxWindowSec: Int = 29,
+        silenceRmsThreshold: Float = 0.002f,
+    ): List<AudioWindow> {
+        if (samples.isEmpty() || sampleRate <= 0) return emptyList()
+        val maxSamples = maxWindowSec * sampleRate
+        val minSamples = minWindowSec * sampleRate
+        val frameSamples = (sampleRate / 10).coerceAtLeast(1) // 100 ms frames
+
+        val windows = ArrayList<AudioWindow>()
+        var cursor = 0
+        while (cursor < samples.size) {
+            val remaining = samples.size - cursor
+            val end = if (remaining <= maxSamples) {
+                samples.size
+            } else {
+                val searchStart = (cursor + minSamples).coerceAtMost(samples.size)
+                val searchEnd = (cursor + maxSamples).coerceAtMost(samples.size)
+                findQuietestBoundary(samples, searchStart, searchEnd, frameSamples)
+            }
+
+            if (!isNearSilence(samples, cursor, end, silenceRmsThreshold)) {
+                windows += AudioWindow(
+                    startSample = cursor,
+                    endSample = end,
+                    startMs = (cursor.toLong() * 1000L) / sampleRate,
+                    endMs = (end.toLong() * 1000L) / sampleRate,
+                )
+            }
+            if (end <= cursor) break
+            cursor = end
+        }
+        return windows
+    }
+
+    private fun findQuietestBoundary(
+        samples: FloatArray,
+        searchStart: Int,
+        searchEnd: Int,
+        frameSamples: Int,
+    ): Int {
+        var bestPos = searchEnd
+        var bestEnergy = Double.MAX_VALUE
+        var pos = searchStart
+        while (pos + frameSamples <= searchEnd) {
+            var sumSq = 0.0
+            for (i in pos until pos + frameSamples) {
+                val v = samples[i].toDouble()
+                sumSq += v * v
+            }
+            if (sumSq < bestEnergy) {
+                bestEnergy = sumSq
+                bestPos = pos + frameSamples / 2
+            }
+            pos += frameSamples
+        }
+        return bestPos
+    }
+
+    private fun isNearSilence(samples: FloatArray, start: Int, end: Int, threshold: Float): Boolean {
+        val len = end - start
+        if (len <= 0) return true
+        // Stride by 8 samples for fast silence check without touching every sample.
+        var sumSq = 0.0
+        var count = 0
+        var i = start
+        while (i < end) {
+            val v = samples[i].toDouble()
+            sumSq += v * v
+            count++
+            i += 8
+        }
+        val rms = kotlin.math.sqrt(sumSq / count.coerceAtLeast(1))
+        return rms < threshold.toDouble()
+    }
+}

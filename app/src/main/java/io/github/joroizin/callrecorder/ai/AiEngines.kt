@@ -189,8 +189,13 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
         threads: Int,
     ): TranscriptOutput {
         val langArg = languageCode.takeUnless { it.isBlank() || it == "auto" }.orEmpty()
-        DiagLog.log("ai: stt sherpa-whisper init (threads=$threads, lang=${langArg.ifEmpty { "auto" }})")
         val samples = AudioWavDecoder.readWavAsFloatArray(wavFile)
+        val windows = AudioWindowSplitter.split(samples, PcmResampler.TARGET_SAMPLE_RATE)
+        DiagLog.log(
+            "ai: stt sherpa-whisper init (threads=$threads, lang=${langArg.ifEmpty { "auto" }}, windows=${windows.size})"
+        )
+        if (windows.isEmpty()) return TranscriptOutput(language = langArg.ifEmpty { null }, fullText = "", segments = emptyList())
+
         val config = OfflineRecognizerConfig(
             featConfig = FeatureConfig(sampleRate = PcmResampler.TARGET_SAMPLE_RATE, featureDim = 80),
             modelConfig = OfflineModelConfig(
@@ -206,23 +211,48 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
             ),
         )
         val recognizer = OfflineRecognizer(assetManager = null, config = config)
+        val allSegments = ArrayList<io.github.joroizin.callrecorder.data.TranscriptSegment>()
+        var detectedLang = langArg
         try {
-            val stream = recognizer.createStream()
-            try {
-                stream.acceptWaveform(samples, PcmResampler.TARGET_SAMPLE_RATE)
-                recognizer.decode(stream)
-                val result = recognizer.getResult(stream)
-                val fullText = result.text.replace(Regex("""\s+"""), " ").trim()
-                val segments = SherpaTokenSegmenter.toSegments(
-                    fullText = fullText,
-                    tokens = result.tokens,
-                    timestampsSec = result.timestamps,
-                )
-                val lang = result.lang.trim().ifEmpty { langArg }.takeIf { it.isNotEmpty() }
-                return TranscriptOutput(language = lang, fullText = fullText, segments = segments)
-            } finally {
-                runCatching { stream.release() }
+            for ((idx, win) in windows.withIndex()) {
+                val slice = samples.copyOfRange(win.startSample, win.endSample)
+                val stream = recognizer.createStream()
+                try {
+                    stream.acceptWaveform(slice, PcmResampler.TARGET_SAMPLE_RATE)
+                    recognizer.decode(stream)
+                    val result = recognizer.getResult(stream)
+                    val text = result.text.replace(Regex("""\s+"""), " ").trim()
+                    if (detectedLang.isEmpty() && result.lang.isNotBlank()) {
+                        detectedLang = result.lang.trim()
+                    }
+                    if (text.isNotEmpty()) {
+                        if (result.timestamps.isNotEmpty() && result.tokens.isNotEmpty()) {
+                            val sub = SherpaTokenSegmenter.toSegments(text, result.tokens, result.timestamps)
+                            for (seg in sub) {
+                                allSegments += seg.copy(
+                                    startMs = win.startMs + seg.startMs,
+                                    endMs = (win.startMs + seg.endMs).coerceAtMost(win.endMs),
+                                )
+                            }
+                        } else {
+                            allSegments += io.github.joroizin.callrecorder.data.TranscriptSegment(
+                                text = text,
+                                startMs = win.startMs,
+                                endMs = win.endMs,
+                            )
+                        }
+                    }
+                    DiagLog.log("ai: stt sherpa-whisper window ${idx + 1}/${windows.size} done")
+                } finally {
+                    runCatching { stream.release() }
+                }
             }
+            val fullText = allSegments.joinToString(" ") { it.text }.trim()
+            return TranscriptOutput(
+                language = detectedLang.takeIf { it.isNotEmpty() },
+                fullText = fullText,
+                segments = allSegments,
+            )
         } finally {
             runCatching { recognizer.release() }
         }

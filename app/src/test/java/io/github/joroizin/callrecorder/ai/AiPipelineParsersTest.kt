@@ -143,6 +143,22 @@ class AiPipelineParsersTest {
     }
 
     @Test
+    fun audioWindowSplitterSplitsLongAudioAtQuietestPauseUnder30Seconds() {
+        val sr = 16_000
+        // 65 seconds of active audio with a clear 1-second silence pause at 25.0s..26.0s.
+        val samples = FloatArray(65 * sr) { idx ->
+            val sec = idx / sr
+            if (sec == 25) 0.0f else 0.25f
+        }
+        val windows = AudioWindowSplitter.split(samples, sampleRate = sr)
+        assertTrue(windows.size >= 3)
+        // First window should split right inside the quiet 25s..26s pause, well under 30s.
+        assertTrue(windows[0].endMs in 25_000L..26_000L)
+        assertEquals(windows[0].endMs, windows[1].startMs)
+        assertEquals(65_000L, windows.last().endMs)
+    }
+
+    @Test
     fun vectorAndSegmentJsonRoundTrip() {
         val v = VectorCodec.l2Normalize(floatArrayOf(3f, 4f))
         assertEquals(0.6f, v[0], 1e-4f)
