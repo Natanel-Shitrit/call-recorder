@@ -1,7 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Deliberately NO android.permission.INTERNET: audio, transcripts and AI stay 100% on-device. -->
+    <!-- Deliberately NO android.permission.INTERNET: audio, transcripts and AI stay 100% on-device.
+         Explicitly strip it during manifest merge so no dependency can ever introduce network access. -->
+    <uses-permission
+        android:name="android.permission.INTERNET"
+        tools:node="remove" />
 
     <!-- Optional: auto-discover recordings in Recordings/CallRecordings via MediaStore / GrapheneOS Storage Scopes.
          Users can also grant folder access via the system document picker (SAF) without this permission. -->
@@ -12,6 +17,10 @@
     <!-- Optional: enrich native recordings with caller name, phone number and incoming/outgoing direction. -->
     <uses-permission android:name="android.permission.READ_CALL_LOG" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <!-- Background on-device AI transcription/summarization survival via WorkManager foreground service. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
         android:name=".App"
@@ -20,6 +29,17 @@
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@style/Theme.CallRecorder">
+
+        <!-- Optional vendor GPU (OpenCL) & Google Tensor NPU (EdgeTPU / Tachyon) libraries for LiteRT-LM.
+             All marked required="false" so the app runs identically on any Android device. -->
+        <uses-native-library android:name="libOpenCL.so" android:required="false" />
+        <uses-native-library android:name="libOpenCL-pixel.so" android:required="false" />
+        <uses-native-library android:name="libedgetpu_litert.so" android:required="false" />
+        <uses-native-library android:name="libedgetpu_tachyon.google.so" android:required="false" />
+        <uses-native-library android:name="libedgetpu_client.google.so" android:required="false" />
+        <uses-native-library android:name="libedgetpu_util.so" android:required="false" />
+        <uses-native-library android:name="lib_aion_buffer.so" android:required="false" />
+        <uses-native-library android:name="libgxp.so" android:required="false" />
 
         <activity
             android:name=".ui.MainActivity"
@@ -31,6 +51,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name="androidx.work.impl.foreground.SystemForegroundService"
+            android:foregroundServiceType="dataSync"
+            tools:node="merge" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

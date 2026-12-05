@@ -4,6 +4,9 @@ import android.app.Application
 import android.content.Context
 import android.os.Process
 import android.os.SystemClock
+import io.github.joroizin.callrecorder.ai.CallProcessingCoordinator
+import io.github.joroizin.callrecorder.ai.LocalAiRuntime
+import io.github.joroizin.callrecorder.ai.ModelManager
 import io.github.joroizin.callrecorder.data.CallRecordingsScanner
 import io.github.joroizin.callrecorder.data.DiagLog
 import io.github.joroizin.callrecorder.data.RecordingStore
@@ -22,6 +25,12 @@ class App : Application() {
         private set
     lateinit var store: RecordingStore
         private set
+    lateinit var modelManager: ModelManager
+        private set
+    lateinit var aiRuntime: LocalAiRuntime
+        private set
+    lateinit var aiCoordinator: CallProcessingCoordinator
+        private set
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _scanning = MutableStateFlow(false)
@@ -37,6 +46,18 @@ class App : Application() {
         DiagLog.init(this)
         settings = SettingsStore(this)
         store = RecordingStore(this)
+        modelManager = ModelManager(this)
+        aiRuntime = LocalAiRuntime(this)
+        aiCoordinator = CallProcessingCoordinator(
+            context = this,
+            store = store,
+            settings = settings,
+            modelManager = modelManager,
+            transcriptionEngine = aiRuntime,
+            summarizationEngine = aiRuntime,
+            embeddingEngine = aiRuntime,
+            releaseCachedModels = { aiRuntime.releaseCachedModels() },
+        )
     }
 
     /**
@@ -56,12 +77,13 @@ class App : Application() {
 
         scope.launch {
             _scanning.value = true
+            var newlyAddedIds: List<Long> = emptyList()
             try {
                 val existing = store.existingByUriSnapshot()
                 val discovered = CallRecordingsScanner.scan(this@App, settings.flow.value, existing)
-                val newIds = store.syncDiscovered(discovered)
+                newlyAddedIds = store.syncDiscovered(discovered)
                 lastSyncFinishedAtMs = SystemClock.elapsedRealtime()
-                DiagLog.log("sync: found ${discovered.size} recording(s), ${newIds.size} new")
+                DiagLog.log("sync: found ${discovered.size} recording(s), ${newlyAddedIds.size} new")
             } catch (e: Exception) {
                 DiagLog.log("sync error: ${e.message}")
             } finally {
@@ -69,6 +91,13 @@ class App : Application() {
             }
 
             launchMissingDurationProbe()
+
+            val cfg = settings.flow.value
+            if (cfg.autoProcessNewCalls && cfg.hasSttModel && newlyAddedIds.isNotEmpty()) {
+                for (id in newlyAddedIds) {
+                    aiCoordinator.enqueueRecording(id)
+                }
+            }
         }
     }
 
