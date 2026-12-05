@@ -126,6 +126,23 @@ class AiPipelineParsersTest {
     }
 
     @Test
+    fun parsesHebrewHeadersAndBulletsCleanly() {
+        val raw = """
+            **סיכום:**
+            דני אישר את מועד הבדיקה ליום חמישי בשעה 10:00.
+
+            **נקודות עיקריות:**
+            - עלות הבדיקה היא 450 ש"ח
+            - יש להביא כרטיס ביטוח מעודכן
+        """.trimIndent()
+        val result = SummaryParser.parse(raw)
+        assertEquals("דני אישר את מועד הבדיקה ליום חמישי בשעה 10:00.", result.summary)
+        assertEquals(2, result.keyPoints.size)
+        assertEquals("עלות הבדיקה היא 450 ש\"ח", result.keyPoints[0])
+        assertEquals("יש להביא כרטיס ביטוח מעודכן", result.keyPoints[1])
+    }
+
+    @Test
     fun vectorAndSegmentJsonRoundTrip() {
         val v = VectorCodec.l2Normalize(floatArrayOf(3f, 4f))
         assertEquals(0.6f, v[0], 1e-4f)

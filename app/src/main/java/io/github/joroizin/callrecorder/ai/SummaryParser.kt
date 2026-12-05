@@ -109,7 +109,11 @@ object SummaryParser {
         lower == "summary" ||
             lower.startsWith("summary:") ||
             lower == "overview" ||
-            lower.startsWith("overview:")
+            lower.startsWith("overview:") ||
+            lower == "סיכום" ||
+            lower.startsWith("סיכום:") ||
+            lower == "תקציר" ||
+            lower.startsWith("תקציר:")
 
     private fun isKeyPointsHeader(lower: String): Boolean =
         lower == "key_points" ||
@@ -119,7 +123,15 @@ object SummaryParser {
             lower == "takeaways" ||
             lower.startsWith("takeaways:") ||
             lower == "highlights" ||
-            lower.startsWith("highlights:")
+            lower.startsWith("highlights:") ||
+            lower == "נקודות עיקריות" ||
+            lower.startsWith("נקודות עיקריות:") ||
+            lower == "עיקרי הדברים" ||
+            lower.startsWith("עיקרי הדברים:") ||
+            lower == "נקודות מרכזיות" ||
+            lower.startsWith("נקודות מרכזיות:") ||
+            lower == "משימות" ||
+            lower.startsWith("משימות:")
 
     private fun isBulletLine(line: String): Boolean =
         Regex("""^(?:[-•*]|\d+[.)])\s+""").containsMatchIn(line) ||

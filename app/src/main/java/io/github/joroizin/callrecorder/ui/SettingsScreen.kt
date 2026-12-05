@@ -148,6 +148,9 @@ fun SettingsScreen(
                 ) { v -> store.update { it.copy(useMediaStoreScan = v) } }
             }
 
+            SectionTitle("On-Device AI")
+            AiSettingsSection()
+
             SectionTitle("Appearance")
             SettingsCard {
                 SwitchRow(
