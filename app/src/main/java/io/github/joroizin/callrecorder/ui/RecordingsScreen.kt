@@ -116,7 +116,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.joroizin.callrecorder.R
+import io.github.joroizin.callrecorder.ai.SearchHit
 import io.github.joroizin.callrecorder.app
+import io.github.joroizin.callrecorder.data.AiStatus
 import io.github.joroizin.callrecorder.data.AudioTechnicalMetadata
 import io.github.joroizin.callrecorder.data.Direction
 import io.github.joroizin.callrecorder.data.Recording
@@ -148,6 +150,7 @@ private class CallRowVisuals(
     val outgoingPainter10: Painter,
     val playingPainter13: Painter,
     val starPainter13: Painter,
+    val sparklePainter13: Painter,
     val primaryFilter: ColorFilter,
     val onPrimaryFilter: ColorFilter,
     val onPrimaryContainerFilter: ColorFilter,
@@ -186,8 +189,9 @@ private fun rememberCallRowVisuals(): CallRowVisuals {
     val outPainter10 = painterResource(R.drawable.ic_call_out)
     val eqPainter13 = painterResource(R.drawable.ic_graphic_eq)
     val starPainter13 = painterResource(R.drawable.ic_star_filled)
+    val sparklePainter13 = painterResource(R.drawable.ic_sparkle)
 
-    return remember(cs, ty, phonePainter20, eqPainter20, inPainter10, outPainter10, eqPainter13, starPainter13) {
+    return remember(cs, ty, phonePainter20, eqPainter20, inPainter10, outPainter10, eqPainter13, starPainter13, sparklePainter13) {
         CallRowVisuals(
             unknownPainter20 = phonePainter20,
             playingPainter20 = eqPainter20,
@@ -195,6 +199,7 @@ private fun rememberCallRowVisuals(): CallRowVisuals {
             outgoingPainter10 = outPainter10,
             playingPainter13 = eqPainter13,
             starPainter13 = starPainter13,
+            sparklePainter13 = sparklePainter13,
             primaryFilter = ColorFilter.tint(cs.primary),
             onPrimaryFilter = ColorFilter.tint(cs.onPrimary),
             onPrimaryContainerFilter = ColorFilter.tint(cs.onPrimaryContainer),
@@ -239,6 +244,7 @@ fun RecordingsScreen(
     val recordings by app.store.recordings.collectAsStateWithLifecycle()
     val settings by app.settings.flow.collectAsStateWithLifecycle()
     val scanning by app.scanning.collectAsStateWithLifecycle()
+    val aiState by app.aiCoordinator.state.collectAsStateWithLifecycle()
 
     var query by rememberSaveable { mutableStateOf("") }
     var searching by rememberSaveable { mutableStateOf(false) }
@@ -246,6 +252,23 @@ fun RecordingsScreen(
     var expandedId by rememberSaveable { mutableStateOf<Long?>(null) }
     var pendingDelete by remember { mutableStateOf<Recording?>(null) }
     var inspectingMetadata by remember { mutableStateOf<Recording?>(null) }
+    var inspectingAiNotesId by rememberSaveable { mutableStateOf<Long?>(null) }
+
+    val hasAnyAiNotes = remember(recordings) { recordings.any { it.hasAiNotes } }
+    val useSmartSearch = query.isNotBlank() && hasAnyAiNotes
+    var smartSearchHits by remember { mutableStateOf<List<SearchHit>>(emptyList()) }
+    var smartSearchLoading by remember { mutableStateOf(false) }
+    LaunchedEffect(query, recordings, useSmartSearch) {
+        if (!useSmartSearch) {
+            smartSearchHits = emptyList()
+            smartSearchLoading = false
+            return@LaunchedEffect
+        }
+        smartSearchLoading = true
+        delay(220)
+        smartSearchHits = app.aiCoordinator.smartSearch(query)
+        smartSearchLoading = false
+    }
 
     val listState = rememberLazyListState()
     val player = remember { PlayerController() }
@@ -364,6 +387,12 @@ fun RecordingsScreen(
         }
     }
     val onShowMetadata = remember { { rec: Recording -> inspectingMetadata = rec } }
+    val onOpenAiNotes = remember { { rec: Recording -> inspectingAiNotesId = rec.id } }
+    val onProcessAi = remember(app) {
+        { rec: Recording, force: Boolean ->
+            app.aiCoordinator.enqueueRecording(rec.id, force = force)
+        }
+    }
     val onShare = remember(context) { { rec: Recording -> shareRecording(context, rec) } }
     val onDelete = remember { { rec: Recording -> pendingDelete = rec } }
 
@@ -428,7 +457,17 @@ fun RecordingsScreen(
                         }
                     }
 
-                    if (summaryStats.hasFilterChips) {
+                    if (aiState.isBusy) {
+                        item(key = "ai-banner", contentType = "ai-banner") {
+                            AiProcessingBanner(
+                                stage = aiState.activeStage,
+                                pendingCount = aiState.pendingCount,
+                                onCancel = { app.aiCoordinator.cancelAll() },
+                            )
+                        }
+                    }
+
+                    if (!useSmartSearch && summaryStats.hasFilterChips) {
                         item(key = "filters", contentType = "filters") {
                             DirectionFilterRow(
                                 selected = directionFilter,
@@ -441,7 +480,7 @@ fun RecordingsScreen(
                         }
                     }
 
-                    if (showSetup) {
+                    if (showSetup && !useSmartSearch) {
                         item(key = "setup", contentType = "setup") {
                             if (!status.ready) {
                                 WelcomeHeroSetupCard(
@@ -461,7 +500,37 @@ fun RecordingsScreen(
                         }
                     }
 
-                    if (entries.isEmpty() && status.ready && !preparingLargeList) {
+                    if (useSmartSearch) {
+                        if (smartSearchLoading) {
+                            item(key = "smart-loading", contentType = "smart-loading") {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                            }
+                        } else if (smartSearchHits.isEmpty()) {
+                            item(key = "smart-empty", contentType = "empty") {
+                                IllustratedEmptyState(
+                                    iconRes = R.drawable.ic_search,
+                                    title = "No matching calls",
+                                    subtitle = "Nothing in your call titles, summaries, or transcripts matched “${query.trim()}”.",
+                                    actionLabel = "Clear search",
+                                    onAction = { query = ""; searching = false },
+                                )
+                            }
+                        } else {
+                            items(
+                                items = smartSearchHits,
+                                key = { hit -> "hit-${hit.recording.id}" },
+                                contentType = { "smart_hit" },
+                            ) { hit ->
+                                SmartSearchHitCard(
+                                    hit = hit,
+                                    onOpenNotes = onOpenAiNotes,
+                                    onPlayFrom = { rec, seekMs ->
+                                        player.playFrom(context, rec.id, rec.contentUri, seekMs.toInt())
+                                    },
+                                )
+                            }
+                        }
+                    } else if (entries.isEmpty() && status.ready && !preparingLargeList) {
                         item(key = "empty", contentType = "empty") {
                             when {
                                 recordings.isNotEmpty() && query.isNotBlank() -> IllustratedEmptyState(
@@ -494,60 +563,66 @@ fun RecordingsScreen(
                         }
                     }
 
-                    items(
-                        items = entries,
-                        key = { entry ->
-                            when (entry) {
-                                is RecordingsListEntry.DayHeader -> "day-${entry.dayMs}"
-                                is RecordingsListEntry.CallItem -> entry.item.recording.id
-                            }
-                        },
-                        contentType = { entry ->
-                            when (entry) {
-                                is RecordingsListEntry.DayHeader -> "day"
-                                is RecordingsListEntry.CallItem -> {
-                                    if (expandedId == entry.item.recording.id) "call_expanded" else "call"
+                    if (!useSmartSearch) {
+                        items(
+                            items = entries,
+                            key = { entry ->
+                                when (entry) {
+                                    is RecordingsListEntry.DayHeader -> "day-${entry.dayMs}"
+                                    is RecordingsListEntry.CallItem -> entry.item.recording.id
                                 }
-                            }
-                        },
-                    ) { entry ->
-                        when (entry) {
-                            is RecordingsListEntry.DayHeader -> {
-                                DayHeaderRow(
-                                    label = entry.label,
-                                    countLabel = entry.countLabel,
-                                    visuals = rowVisuals,
-                                )
-                            }
+                            },
+                            contentType = { entry ->
+                                when (entry) {
+                                    is RecordingsListEntry.DayHeader -> "day"
+                                    is RecordingsListEntry.CallItem -> {
+                                        if (expandedId == entry.item.recording.id) "call_expanded" else "call"
+                                    }
+                                }
+                            },
+                        ) { entry ->
+                            when (entry) {
+                                is RecordingsListEntry.DayHeader -> {
+                                    DayHeaderRow(
+                                        label = entry.label,
+                                        countLabel = entry.countLabel,
+                                        visuals = rowVisuals,
+                                    )
+                                }
 
-                            is RecordingsListEntry.CallItem -> {
-                                val rec = entry.item.recording
-                                val isExpanded = expandedId == rec.id
-                                val isPlayingRow = currentPlayingId == rec.id && isCurrentlyPlaying
+                                is RecordingsListEntry.CallItem -> {
+                                    val rec = entry.item.recording
+                                    val isExpanded = expandedId == rec.id
+                                    val isPlayingRow = currentPlayingId == rec.id && isCurrentlyPlaying
 
-                                RecordingRow(
-                                    item = entry.item,
-                                    expanded = isExpanded,
-                                    isPlaying = isPlayingRow,
-                                    isFirstInGroup = entry.isFirstInGroup,
-                                    isLastInGroup = entry.isLastInGroup,
-                                    visuals = rowVisuals,
-                                    onRowClick = onRowClick,
-                                    onRowLongClick = onRowLongClick,
-                                    expandedContent = if (isExpanded) {
-                                        {
-                                            ExpandedCallControls(
-                                                recording = rec,
-                                                player = player,
-                                                onCallBack = onCallBack,
-                                                onToggleStar = onToggleStar,
-                                                onShowMetadata = onShowMetadata,
-                                                onShare = onShare,
-                                                onDelete = onDelete,
-                                            )
-                                        }
-                                    } else null,
-                                )
+                                    RecordingRow(
+                                        item = entry.item,
+                                        expanded = isExpanded,
+                                        isPlaying = isPlayingRow,
+                                        isFirstInGroup = entry.isFirstInGroup,
+                                        isLastInGroup = entry.isLastInGroup,
+                                        visuals = rowVisuals,
+                                        onRowClick = onRowClick,
+                                        onRowLongClick = onRowLongClick,
+                                        expandedContent = if (isExpanded) {
+                                            {
+                                                ExpandedCallControls(
+                                                    recording = rec,
+                                                    hasSttModel = settings.hasSttModel,
+                                                    player = player,
+                                                    onOpenAiNotes = onOpenAiNotes,
+                                                    onProcessAi = onProcessAi,
+                                                    onOpenSettings = onOpenSettings,
+                                                    onCallBack = onCallBack,
+                                                    onToggleStar = onToggleStar,
+                                                    onShowMetadata = onShowMetadata,
+                                                    onShare = onShare,
+                                                    onDelete = onDelete,
+                                                )
+                                            }
+                                        } else null,
+                                    )
+                                }
                             }
                         }
                     }
@@ -591,6 +666,22 @@ fun RecordingsScreen(
             recording = recording,
             onDismiss = { inspectingMetadata = null },
         )
+    }
+
+    inspectingAiNotesId?.let { noteRecId ->
+        val liveRecording = recordings.firstOrNull { it.id == noteRecId }
+        if (liveRecording != null) {
+            AiNotesSheet(
+                recording = liveRecording,
+                hasSttModel = settings.hasSttModel,
+                player = player,
+                onProcess = onProcessAi,
+                onOpenSettings = onOpenSettings,
+                onDismiss = { inspectingAiNotesId = null },
+            )
+        } else {
+            inspectingAiNotesId = null
+        }
     }
 
     pendingDelete?.let { recording ->
@@ -939,6 +1030,18 @@ private fun RecordingRow(
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
+            if (item.recording.hasAiNotes) {
+                Spacer(
+                    modifier = Modifier
+                        .padding(end = 6.dp)
+                        .size(13.dp)
+                        .drawBehind {
+                            with(visuals.sparklePainter13) {
+                                draw(size = size, colorFilter = visuals.primaryFilter)
+                            }
+                        },
+                )
+            }
             if (item.recording.starred) {
                 Spacer(
                     modifier = Modifier
@@ -999,7 +1102,19 @@ private fun RecordingRow(
                         modifier = Modifier.padding(top = 2.dp),
                     )
                 }
-                if (item.recording.starred) {
+                if (item.recording.hasAiNotes) {
+                Spacer(
+                    modifier = Modifier
+                        .padding(end = 6.dp)
+                        .size(13.dp)
+                        .drawBehind {
+                            with(visuals.sparklePainter13) {
+                                draw(size = size, colorFilter = visuals.primaryFilter)
+                            }
+                        },
+                )
+            }
+            if (item.recording.starred) {
                     Spacer(
                         modifier = Modifier
                             .padding(end = 6.dp)
@@ -1049,9 +1164,60 @@ private fun DrawScope.drawGroupedCardBackground(
 }
 
 @Composable
+private fun AiProcessingBanner(
+    stage: AiStatus,
+    pendingCount: Int,
+    onCancel: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_sparkle),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    text = aiStatusLabel(stage),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                )
+                if (pendingCount > 1) {
+                    Text(
+                        text = "$pendingCount calls in local AI queue",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                    )
+                }
+            }
+            TextButton(onClick = onCancel) {
+                Text("Cancel")
+            }
+        }
+    }
+}
+
+@Composable
 private fun ExpandedCallControls(
     recording: Recording,
+    hasSttModel: Boolean,
     player: PlayerController,
+    onOpenAiNotes: (Recording) -> Unit,
+    onProcessAi: (Recording, Boolean) -> Unit,
+    onOpenSettings: () -> Unit,
     onCallBack: (Recording) -> Unit,
     onToggleStar: (Recording) -> Unit,
     onShowMetadata: (Recording) -> Unit,
@@ -1066,6 +1232,13 @@ private fun ExpandedCallControls(
     ) {
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
         SpaciousPlayerBar(recording = recording, player = player)
+        AiNotesPreviewStrip(
+            recording = recording,
+            hasSttModel = hasSttModel,
+            onOpenAiNotes = { onOpenAiNotes(recording) },
+            onProcessAi = { onProcessAi(recording, false) },
+            onOpenSettings = onOpenSettings,
+        )
         IconActionStrip(
             hasPhoneNumber = !recording.number.isNullOrBlank(),
             starred = recording.starred,
@@ -1075,6 +1248,76 @@ private fun ExpandedCallControls(
             onShare = { onShare(recording) },
             onDelete = { onDelete(recording) },
         )
+    }
+}
+
+@Composable
+private fun AiNotesPreviewStrip(
+    recording: Recording,
+    hasSttModel: Boolean,
+    onOpenAiNotes: () -> Unit,
+    onProcessAi: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val isBusy = recording.aiStatus in setOf(
+        AiStatus.QUEUED,
+        AiStatus.TRANSCRIBING,
+        AiStatus.SUMMARIZING,
+        AiStatus.INDEXING,
+    )
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable {
+                when {
+                    recording.hasAiNotes || isBusy || recording.aiStatus == AiStatus.ERROR -> onOpenAiNotes()
+                    hasSttModel -> onProcessAi()
+                    else -> onOpenSettings()
+                }
+            },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                painter = painterResource(R.drawable.ic_sparkle),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp),
+            )
+            Column(Modifier.weight(1f)) {
+                val primaryText = when {
+                    isBusy -> aiStatusLabel(recording.aiStatus)
+                    !recording.summary.isNullOrBlank() -> recording.summary
+                    !recording.transcript.isNullOrBlank() -> recording.transcript
+                    recording.aiStatus == AiStatus.ERROR -> "AI processing failed — tap for details"
+                    hasSttModel -> "Transcribe & summarize on device"
+                    else -> "Set up offline AI notes in Settings"
+                }
+                Text(
+                    text = primaryText,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        textDirection = androidx.compose.ui.text.style.TextDirection.Content,
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Icon(
+                painter = painterResource(R.drawable.ic_chevron_right),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+        }
     }
 }
 

@@ -23,6 +23,8 @@ data class TranscriptSegment(
     val text: String,
     val startMs: Long,
     val endMs: Long,
+    /** 0-based speaker cluster ID when diarization is available (`0` = Speaker 1, `1` = Speaker 2, ...). */
+    val speaker: Int? = null,
 )
 
 data class TranscriptChunk(
@@ -63,12 +65,12 @@ object SegmentJson {
     fun encode(segments: List<TranscriptSegment>): String {
         val arr = JSONArray()
         for (seg in segments) {
-            arr.put(
-                JSONObject()
-                    .put("t", seg.text)
-                    .put("s", seg.startMs)
-                    .put("e", seg.endMs)
-            )
+            val obj = JSONObject()
+                .put("t", seg.text)
+                .put("s", seg.startMs)
+                .put("e", seg.endMs)
+            if (seg.speaker != null) obj.put("sp", seg.speaker)
+            arr.put(obj)
         }
         return arr.toString()
     }
@@ -84,7 +86,8 @@ object SegmentJson {
                 if (text.isNotEmpty()) {
                     val s = o.optLong("s", 0L).coerceAtLeast(0L)
                     val e = o.optLong("e", s).coerceAtLeast(s)
-                    out += TranscriptSegment(text = text, startMs = s, endMs = e)
+                    val sp = if (o.has("sp") && !o.isNull("sp")) o.optInt("sp", -1).takeIf { it >= 0 } else null
+                    out += TranscriptSegment(text = text, startMs = s, endMs = e, speaker = sp)
                 }
             }
             out
@@ -343,6 +346,39 @@ class RecordingStore(context: Context) {
         }
         db.writableDatabase.update(TABLE, cv, "id = ?", arrayOf(id.toString()))
         patchRecordingInMemory(id) { it.copy(aiStatus = status, aiError = error?.take(400)) }
+    }
+
+    /** Clears all saved AI notes, segments, chunks, and FTS entry for [id] before a forced re-process. */
+    @Synchronized
+    fun clearAiNotes(id: Long) {
+        val wdb = db.writableDatabase
+        wdb.beginTransaction()
+        try {
+            val cv = ContentValues(6).apply {
+                putNull("transcript")
+                putNull("transcript_segments")
+                putNull("language")
+                putNull("summary")
+                putNull("key_points")
+                putNull("ai_error")
+            }
+            wdb.update(TABLE, cv, "id = ?", arrayOf(id.toString()))
+            wdb.delete(CHUNKS_TABLE, "recording_id = ?", arrayOf(id.toString()))
+            deleteFtsRow(wdb, id)
+            wdb.setTransactionSuccessful()
+        } finally {
+            wdb.endTransaction()
+        }
+        patchRecordingInMemory(id) {
+            it.copy(
+                transcript = null,
+                segments = emptyList(),
+                language = null,
+                summary = null,
+                keyPoints = emptyList(),
+                aiError = null,
+            )
+        }
     }
 
     /** Saves transcription output (full text + timestamped segments + detected language). */
