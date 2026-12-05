@@ -12,6 +12,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -98,6 +99,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
@@ -116,6 +118,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.joroizin.callrecorder.R
+import io.github.joroizin.callrecorder.ai.ProcessingState
 import io.github.joroizin.callrecorder.ai.SearchHit
 import io.github.joroizin.callrecorder.app
 import io.github.joroizin.callrecorder.data.AiStatus
@@ -458,10 +461,12 @@ fun RecordingsScreen(
                     }
 
                     if (aiState.isBusy) {
+                        val activeRec = aiState.activeRecordingId?.let { id -> recordings.firstOrNull { it.id == id } }
                         item(key = "ai-banner", contentType = "ai-banner") {
                             AiProcessingBanner(
-                                stage = aiState.activeStage,
-                                pendingCount = aiState.pendingCount,
+                                aiState = aiState,
+                                activeTitle = activeRec?.title,
+                                onOpenActive = activeRec?.let { rec -> { onOpenAiNotes(rec) } },
                                 onCancel = { app.aiCoordinator.cancelAll() },
                             )
                         }
@@ -594,6 +599,19 @@ fun RecordingsScreen(
                                     val rec = entry.item.recording
                                     val isExpanded = expandedId == rec.id
                                     val isPlayingRow = currentPlayingId == rec.id && isCurrentlyPlaying
+                                    val isActiveAiRow = aiState.activeRecordingId == rec.id
+                                    val isAiBusyRow = rec.aiStatus in setOf(
+                                        AiStatus.QUEUED,
+                                        AiStatus.TRANSCRIBING,
+                                        AiStatus.SUMMARIZING,
+                                        AiStatus.INDEXING,
+                                    )
+                                    val rowAiProgress = if (isActiveAiRow) aiState.progress else null
+                                    val rowAiDetail = when {
+                                        isActiveAiRow -> aiState.detailLabel ?: aiStatusLabel(rec.aiStatus)
+                                        isAiBusyRow -> aiStatusLabel(rec.aiStatus)
+                                        else -> null
+                                    }
 
                                     RecordingRow(
                                         item = entry.item,
@@ -602,6 +620,9 @@ fun RecordingsScreen(
                                         isFirstInGroup = entry.isFirstInGroup,
                                         isLastInGroup = entry.isLastInGroup,
                                         visuals = rowVisuals,
+                                        aiBusy = isAiBusyRow,
+                                        aiDetailLabel = rowAiDetail,
+                                        aiProgress = rowAiProgress,
                                         onRowClick = onRowClick,
                                         onRowLongClick = onRowLongClick,
                                         expandedContent = if (isExpanded) {
@@ -609,6 +630,7 @@ fun RecordingsScreen(
                                                 ExpandedCallControls(
                                                     recording = rec,
                                                     hasSttModel = settings.hasSttModel,
+                                                    aiState = aiState,
                                                     player = player,
                                                     onOpenAiNotes = onOpenAiNotes,
                                                     onProcessAi = onProcessAi,
@@ -674,6 +696,7 @@ fun RecordingsScreen(
             AiNotesSheet(
                 recording = liveRecording,
                 hasSttModel = settings.hasSttModel,
+                aiState = aiState,
                 player = player,
                 onProcess = onProcessAi,
                 onOpenSettings = onOpenSettings,
@@ -967,6 +990,9 @@ private fun RecordingRow(
     isFirstInGroup: Boolean,
     isLastInGroup: Boolean,
     visuals: CallRowVisuals,
+    aiBusy: Boolean,
+    aiDetailLabel: String?,
+    aiProgress: Float?,
     onRowClick: (Recording) -> Unit,
     onRowLongClick: (Recording) -> Unit,
     expandedContent: (@Composable () -> Unit)?,
@@ -994,7 +1020,7 @@ private fun RecordingRow(
             }
         }
 
-    if (expandedContent == null) {
+    if (expandedContent == null && !aiBusy) {
         Row(
             modifier = backgroundModifier
                 .height(66.dp)
@@ -1094,27 +1120,40 @@ private fun RecordingRow(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    BasicText(
-                        text = item.subtitleText,
-                        style = visuals.subtitleStyle,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
+                    if (aiBusy && !aiDetailLabel.isNullOrBlank()) {
+                        val pctSuffix = aiProgress?.let { " · ${(it.coerceIn(0f, 1f) * 100f).toInt()}%" }.orEmpty()
+                        Text(
+                            text = "$aiDetailLabel$pctSuffix",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    } else {
+                        BasicText(
+                            text = item.subtitleText,
+                            style = visuals.subtitleStyle,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp),
+                        )
+                    }
                 }
                 if (item.recording.hasAiNotes) {
-                Spacer(
-                    modifier = Modifier
-                        .padding(end = 6.dp)
-                        .size(13.dp)
-                        .drawBehind {
-                            with(visuals.sparklePainter13) {
-                                draw(size = size, colorFilter = visuals.primaryFilter)
-                            }
-                        },
-                )
-            }
-            if (item.recording.starred) {
+                    Spacer(
+                        modifier = Modifier
+                            .padding(end = 6.dp)
+                            .size(13.dp)
+                            .drawBehind {
+                                with(visuals.sparklePainter13) {
+                                    draw(size = size, colorFilter = visuals.primaryFilter)
+                                }
+                            },
+                    )
+                }
+                if (item.recording.starred) {
                     Spacer(
                         modifier = Modifier
                             .padding(end = 6.dp)
@@ -1132,7 +1171,31 @@ private fun RecordingRow(
                     visuals = visuals,
                 )
             }
-            expandedContent()
+            if (aiBusy && expandedContent == null) {
+                if (aiProgress != null) {
+                    val animated by animateFloatAsState(
+                        targetValue = aiProgress.coerceIn(0.02f, 1f),
+                        label = "row-ai-progress",
+                    )
+                    LinearProgressIndicator(
+                        progress = { animated },
+                        strokeCap = StrokeCap.Round,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 70.dp, end = 14.dp, bottom = 10.dp)
+                            .height(3.dp),
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        strokeCap = StrokeCap.Round,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 70.dp, end = 14.dp, bottom = 10.dp)
+                            .height(3.dp),
+                    )
+                }
+            }
+            expandedContent?.invoke()
         }
     }
 }
@@ -1165,46 +1228,96 @@ private fun DrawScope.drawGroupedCardBackground(
 
 @Composable
 private fun AiProcessingBanner(
-    stage: AiStatus,
-    pendingCount: Int,
+    aiState: ProcessingState,
+    activeTitle: String?,
+    onOpenActive: (() -> Unit)?,
     onCancel: () -> Unit,
 ) {
+    val pct = aiState.progress?.let { "${(it.coerceIn(0f, 1f) * 100f).toInt()}%" }
     Surface(
         shape = RoundedCornerShape(18.dp),
         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+            .padding(horizontal = 16.dp, vertical = 6.dp)
+            .then(if (onOpenActive != null) Modifier.clickable(onClick = onOpenActive) else Modifier),
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_sparkle),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp),
-            )
-            Column(Modifier.weight(1f)) {
-                Text(
-                    text = aiStatusLabel(stage),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_sparkle),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
                 )
-                if (pendingCount > 1) {
+                Column(Modifier.weight(1f)) {
+                    val heading = if (!activeTitle.isNullOrBlank()) {
+                        "${aiStatusLabel(aiState.activeStage)} · $activeTitle"
+                    } else {
+                        aiStatusLabel(aiState.activeStage)
+                    }
                     Text(
-                        text = "$pendingCount calls in local AI queue",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                        text = heading,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val sub = buildList {
+                        aiState.detailLabel?.takeIf { it.isNotBlank() }?.let { add(it) }
+                        if (aiState.pendingCount > 1) add("${aiState.pendingCount} calls queued")
+                    }.joinToString(" · ")
+                    if (sub.isNotBlank()) {
+                        Text(
+                            text = sub,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+                if (pct != null) {
+                    Text(
+                        text = pct,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
                     )
                 }
+                TextButton(onClick = onCancel) {
+                    Text("Cancel")
+                }
             }
-            TextButton(onClick = onCancel) {
-                Text("Cancel")
+
+            if (aiState.progress != null) {
+                val animated by animateFloatAsState(
+                    targetValue = aiState.progress.coerceIn(0.02f, 1f),
+                    label = "ai-banner-progress",
+                )
+                LinearProgressIndicator(
+                    progress = { animated },
+                    strokeCap = StrokeCap.Round,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp),
+                )
+            } else {
+                LinearProgressIndicator(
+                    strokeCap = StrokeCap.Round,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp),
+                )
             }
         }
     }
@@ -1214,6 +1327,7 @@ private fun AiProcessingBanner(
 private fun ExpandedCallControls(
     recording: Recording,
     hasSttModel: Boolean,
+    aiState: ProcessingState,
     player: PlayerController,
     onOpenAiNotes: (Recording) -> Unit,
     onProcessAi: (Recording, Boolean) -> Unit,
@@ -1235,6 +1349,7 @@ private fun ExpandedCallControls(
         AiNotesPreviewStrip(
             recording = recording,
             hasSttModel = hasSttModel,
+            aiState = aiState,
             onOpenAiNotes = { onOpenAiNotes(recording) },
             onProcessAi = { onProcessAi(recording, false) },
             onOpenSettings = onOpenSettings,
@@ -1255,6 +1370,7 @@ private fun ExpandedCallControls(
 private fun AiNotesPreviewStrip(
     recording: Recording,
     hasSttModel: Boolean,
+    aiState: ProcessingState,
     onOpenAiNotes: () -> Unit,
     onProcessAi: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -1265,9 +1381,17 @@ private fun AiNotesPreviewStrip(
         AiStatus.SUMMARIZING,
         AiStatus.INDEXING,
     )
+    val isActiveHere = aiState.activeRecordingId == recording.id
+    val progress = if (isActiveHere) aiState.progress else null
+    val detail = if (isActiveHere) aiState.detailLabel else null
+
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f),
+        color = if (isBusy) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.48f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f)
+        },
         modifier = Modifier
             .fillMaxWidth()
             .clickable {
@@ -1278,45 +1402,91 @@ private fun AiNotesPreviewStrip(
                 }
             },
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(
-                painter = painterResource(R.drawable.ic_sparkle),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp),
-            )
-            Column(Modifier.weight(1f)) {
-                val primaryText = when {
-                    isBusy -> aiStatusLabel(recording.aiStatus)
-                    !recording.summary.isNullOrBlank() -> recording.summary
-                    !recording.transcript.isNullOrBlank() -> recording.transcript
-                    recording.aiStatus == AiStatus.ERROR -> "AI processing failed — tap for details"
-                    hasSttModel -> "Transcribe & summarize on device"
-                    else -> "Set up offline AI notes in Settings"
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    painter = painterResource(R.drawable.ic_sparkle),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Column(Modifier.weight(1f)) {
+                    val primaryText = when {
+                        isBusy -> aiStatusLabel(recording.aiStatus)
+                        !recording.summary.isNullOrBlank() -> recording.summary
+                        !recording.transcript.isNullOrBlank() -> recording.transcript
+                        recording.aiStatus == AiStatus.ERROR -> "AI processing failed — tap for details"
+                        hasSttModel -> "Transcribe & summarize on device"
+                        else -> "Set up offline AI notes in Settings"
+                    }
+                    Text(
+                        text = primaryText,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            textDirection = androidx.compose.ui.text.style.TextDirection.Content,
+                        ),
+                        fontWeight = if (isBusy) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (isBusy) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    if (isBusy && !detail.isNullOrBlank()) {
+                        Text(
+                            text = detail,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-                Text(
-                    text = primaryText,
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        textDirection = androidx.compose.ui.text.style.TextDirection.Content,
-                    ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.fillMaxWidth(),
+                if (isBusy && progress != null) {
+                    Text(
+                        text = "${(progress.coerceIn(0f, 1f) * 100f).toInt()}%",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+                Icon(
+                    painter = painterResource(R.drawable.ic_chevron_right),
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
                 )
             }
-            Icon(
-                painter = painterResource(R.drawable.ic_chevron_right),
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(18.dp),
-            )
+
+            if (isBusy) {
+                if (progress != null) {
+                    val animated by animateFloatAsState(
+                        targetValue = progress.coerceIn(0.02f, 1f),
+                        label = "strip-ai-progress",
+                    )
+                    LinearProgressIndicator(
+                        progress = { animated },
+                        strokeCap = StrokeCap.Round,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp),
+                    )
+                } else {
+                    LinearProgressIndicator(
+                        strokeCap = StrokeCap.Round,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp),
+                    )
+                }
+            }
         }
     }
 }

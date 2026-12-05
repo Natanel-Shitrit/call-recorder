@@ -3,6 +3,7 @@ package io.github.joroizin.callrecorder.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.widget.Toast
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -41,6 +42,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -53,6 +55,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.joroizin.callrecorder.R
 import io.github.joroizin.callrecorder.ai.MatchReason
+import io.github.joroizin.callrecorder.ai.ProcessingState
 import io.github.joroizin.callrecorder.ai.SearchHit
 import io.github.joroizin.callrecorder.ai.WordSeekEstimator
 import io.github.joroizin.callrecorder.data.AiStatus
@@ -64,6 +67,7 @@ import io.github.joroizin.callrecorder.data.TranscriptSegment
 fun AiNotesSheet(
     recording: Recording,
     hasSttModel: Boolean,
+    aiState: ProcessingState,
     player: PlayerController,
     onProcess: (Recording, Boolean) -> Unit,
     onOpenSettings: () -> Unit,
@@ -146,21 +150,120 @@ fun AiNotesSheet(
             }
 
             if (isBusy) {
+                val isActiveHere = aiState.activeRecordingId == recording.id
+                val progress = if (isActiveHere) aiState.progress else null
+                val detail = if (isActiveHere) aiState.detailLabel else null
+                val pct = progress?.let { "${(it.coerceIn(0f, 1f) * 100f).toInt()}%" }
+
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Text(
-                            text = aiStatusLabel(recording.aiStatus),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = aiStatusLabel(recording.aiStatus),
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                if (!detail.isNullOrBlank()) {
+                                    Text(
+                                        text = detail,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                                    )
+                                }
+                            }
+                            if (pct != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = MaterialTheme.colorScheme.primary,
+                                ) {
+                                    Text(
+                                        text = pct,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        if (progress != null) {
+                            val animated by animateFloatAsState(
+                                targetValue = progress.coerceIn(0.02f, 1f),
+                                label = "ai-sheet-progress",
+                            )
+                            LinearProgressIndicator(
+                                progress = { animated },
+                                strokeCap = StrokeCap.Round,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp),
+                            )
+                        } else {
+                            LinearProgressIndicator(
+                                strokeCap = StrokeCap.Round,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp),
+                            )
+                        }
+
+                        // Compact 3-stage pipeline indicator
+                        val activeStep = when (recording.aiStatus) {
+                            AiStatus.TRANSCRIBING -> 0
+                            AiStatus.SUMMARIZING -> 1
+                            AiStatus.INDEXING -> 2
+                            else -> -1
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            val stages = listOf("Transcribe", "Summarize", "Index")
+                            stages.forEachIndexed { idx, label ->
+                                val completed = activeStep > idx
+                                val current = activeStep == idx
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = when {
+                                        current -> MaterialTheme.colorScheme.primary
+                                        completed -> MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)
+                                        else -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.65f)
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(vertical = 4.dp),
+                                    ) {
+                                        Text(
+                                            text = if (completed) "✓ $label" else label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = when {
+                                                current -> MaterialTheme.colorScheme.onPrimary
+                                                completed -> MaterialTheme.colorScheme.primary
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            maxLines = 1,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

@@ -471,19 +471,28 @@ fun AiSettingsSection(modifier: Modifier = Modifier) {
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (aiState.isBusy) {
-                    val stageLabel = when (aiState.activeStage) {
+                    val stageLabel = aiState.detailLabel?.takeIf { it.isNotBlank() } ?: when (aiState.activeStage) {
                         AiStatus.TRANSCRIBING -> "Transcribing on device…"
                         AiStatus.SUMMARIZING -> "Summarizing on device…"
                         AiStatus.INDEXING -> "Indexing for Smart Search…"
                         else -> "AI queue active (${aiState.pendingCount} pending)…"
                     }
+                    val pctText = aiState.progress?.let { " · ${(it.coerceIn(0f, 1f) * 100f).toInt()}%" }.orEmpty()
                     Text(
-                        text = stageLabel,
+                        text = "$stageLabel$pctText",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Medium,
                     )
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    val p = aiState.progress
+                    if (p != null) {
+                        LinearProgressIndicator(
+                            progress = { p.coerceIn(0.02f, 1f) },
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

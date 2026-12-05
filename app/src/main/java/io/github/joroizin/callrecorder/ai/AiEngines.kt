@@ -32,6 +32,7 @@ interface TranscriptionEngine {
         languageCode: String,
         threadOverride: Int = 0,
         diarization: DiarizationModelDescriptor? = null,
+        onProgress: (detail: String, fraction: Float?) -> Unit = { _, _ -> },
     ): TranscriptOutput
 }
 
@@ -74,13 +75,14 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
         languageCode: String,
         threadOverride: Int,
         diarization: DiarizationModelDescriptor?,
+        onProgress: (detail: String, fraction: Float?) -> Unit,
     ): TranscriptOutput = lock.withLock {
         unloadEmbedIfNeeded()
         val threads = AiCapabilities.recommendedSttThreads(availableCores, threadOverride)
         when (model) {
-            is SttModelDescriptor.SherpaParakeet -> transcribeSherpaParakeet(wavFile, model, threads, diarization)
-            is SttModelDescriptor.SherpaWhisper -> transcribeSherpaWhisper(wavFile, model, languageCode, threads, diarization)
-            is SttModelDescriptor.WhisperGgml -> transcribeWhisperCpp(wavFile, model, languageCode, threads, diarization)
+            is SttModelDescriptor.SherpaParakeet -> transcribeSherpaParakeet(wavFile, model, threads, diarization, onProgress)
+            is SttModelDescriptor.SherpaWhisper -> transcribeSherpaWhisper(wavFile, model, languageCode, threads, diarization, onProgress)
+            is SttModelDescriptor.WhisperGgml -> transcribeWhisperCpp(wavFile, model, languageCode, threads, diarization, onProgress)
         }
     }
 
@@ -199,9 +201,16 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
         model: SttModelDescriptor.SherpaParakeet,
         threads: Int,
         diarization: DiarizationModelDescriptor?,
+        onProgress: (detail: String, fraction: Float?) -> Unit,
     ): TranscriptOutput {
         val samples = AudioWavDecoder.readWavAsFloatArray(wavFile)
-        val rawTurns = if (diarization != null) runSpeakerDiarization(samples, diarization, threads) else emptyList()
+        val rawTurns = if (diarization != null) {
+            onProgress("Separating speakers…", 0.08f)
+            runSpeakerDiarization(samples, diarization, threads)
+        } else {
+            emptyList()
+        }
+        onProgress("Transcribing audio…", 0.30f)
         DiagLog.log("ai: stt sherpa-parakeet init (threads=$threads)")
         val config = OfflineRecognizerConfig(
             featConfig = FeatureConfig(sampleRate = PcmResampler.TARGET_SAMPLE_RATE, featureDim = 80),
@@ -251,10 +260,16 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
         languageCode: String,
         threads: Int,
         diarization: DiarizationModelDescriptor?,
+        onProgress: (detail: String, fraction: Float?) -> Unit,
     ): TranscriptOutput {
         val langArg = languageCode.takeUnless { it.isBlank() || it == "auto" }.orEmpty()
         val samples = AudioWavDecoder.readWavAsFloatArray(wavFile)
-        val rawTurns = if (diarization != null) runSpeakerDiarization(samples, diarization, threads) else emptyList()
+        val rawTurns = if (diarization != null) {
+            onProgress("Separating speakers…", 0.08f)
+            runSpeakerDiarization(samples, diarization, threads)
+        } else {
+            emptyList()
+        }
 
         // Always feed Whisper full ~16-24s conversational windows (never tiny clipped diarization slices)
         // so it preserves full context, runs 5-8x faster, and never clips trailing words at turn edges.
@@ -271,6 +286,7 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
         )
         if (windows.isEmpty()) return TranscriptOutput(language = langArg.ifEmpty { null }, fullText = "", segments = emptyList())
 
+        onProgress("Loading speech model…", 0.14f)
         val config = OfflineRecognizerConfig(
             featConfig = FeatureConfig(sampleRate = PcmResampler.TARGET_SAMPLE_RATE, featureDim = featureDim),
             modelConfig = OfflineModelConfig(
@@ -292,7 +308,13 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
         var detectedLang = langArg
         val trailingSilenceSamples = PcmResampler.TARGET_SAMPLE_RATE / 2 // 0.5 s silence tail prevents cutting off final word
         try {
+            val totalWindows = windows.size
             for ((idx, win) in windows.withIndex()) {
+                val startFrac = 0.16f + 0.80f * (idx.toFloat() / totalWindows.toFloat())
+                onProgress(
+                    if (totalWindows > 1) "Transcribing part ${idx + 1} of $totalWindows…" else "Transcribing audio…",
+                    startFrac,
+                )
                 val sliceLen = win.endSample - win.startSample
                 val paddedSlice = FloatArray(sliceLen + trailingSilenceSamples)
                 samples.copyInto(paddedSlice, destinationOffset = 0, startIndex = win.startSample, endIndex = win.endSample)
@@ -333,6 +355,11 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
                             )
                         }
                     }
+                    val doneFrac = 0.16f + 0.84f * ((idx + 1).toFloat() / totalWindows.toFloat())
+                    onProgress(
+                        if (totalWindows > 1) "Transcribed part ${idx + 1} of $totalWindows" else "Transcription complete",
+                        doneFrac,
+                    )
                     DiagLog.log(
                         "ai: stt sherpa-whisper window ${idx + 1}/${windows.size} done (toks=${result.tokens.size}, ts=${result.timestamps.size})"
                     )
@@ -362,13 +389,16 @@ class LocalAiRuntime(context: Context) : TranscriptionEngine, SummarizationEngin
         languageCode: String,
         threads: Int,
         diarization: DiarizationModelDescriptor?,
+        onProgress: (detail: String, fraction: Float?) -> Unit,
     ): TranscriptOutput {
         val rawTurns = if (diarization != null) {
+            onProgress("Separating speakers…", 0.08f)
             val samples = AudioWavDecoder.readWavAsFloatArray(wavFile)
             runSpeakerDiarization(samples, diarization, threads)
         } else {
             emptyList()
         }
+        onProgress("Transcribing audio…", 0.25f)
         val langArg = languageCode.takeUnless { it.isBlank() || it == "auto" }
         DiagLog.log("ai: stt whisper.cpp init (${File(model.rootPath).name}, lang=${langArg ?: "auto"})")
         check(WhisperBridge.initModel(model.rootPath)) {

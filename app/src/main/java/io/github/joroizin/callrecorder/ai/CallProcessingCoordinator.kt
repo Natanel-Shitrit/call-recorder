@@ -19,6 +19,10 @@ import java.io.File
 data class ProcessingState(
     val activeRecordingId: Long? = null,
     val activeStage: AiStatus = AiStatus.NONE,
+    /** Live sub-step description (e.g. "Decoding audio…", "Separating speakers…", "Transcribing part 2 of 4…"). */
+    val detailLabel: String? = null,
+    /** Overall 0f..1f pipeline progress for [activeRecordingId], or null when indeterminate. */
+    val progress: Float? = null,
     val pendingCount: Int = 0,
     val lastError: String? = null,
 ) {
@@ -126,12 +130,21 @@ class CallProcessingCoordinator(
             var transcript = if (force) "" else rec.transcript.orEmpty()
             var segments = if (force) emptyList() else rec.segments
 
-            // Stage 1: Audio decode + optional Diarization + Speech-to-Text
+            // Stage 1: Audio decode + optional Diarization + Speech-to-Text (0% -> 72%)
+            val hasLlm = cfg.llmModelPath?.takeIf { File(it).exists() } != null
+            val hasEmbed = cfg.embedModelPath?.takeIf { File(it).exists() } != null
+            val sttWeight = when {
+                hasLlm && hasEmbed -> 0.72f
+                hasLlm -> 0.75f
+                hasEmbed -> 0.85f
+                else -> 0.96f
+            }
+
             if (force || transcript.isBlank()) {
                 val sttDescriptor = modelManager.resolveSttDescriptor(cfg.sttModelPath)
                     ?: error("No valid Speech-to-Text model configured.")
                 val diarizationDescriptor = modelManager.resolveDiarizationDescriptor(cfg.diarizationModelPath)
-                updateActive(recordingId, AiStatus.TRANSCRIBING)
+                updateActive(recordingId, AiStatus.TRANSCRIBING, detail = "Decoding audio…", progress = 0.03f)
                 val tempWav = File(appContext.cacheDir, "ai_wav_$recordingId.wav")
                 try {
                     DiagLog.log("ai: decode start (id=$recordingId)")
@@ -142,6 +155,10 @@ class CallProcessingCoordinator(
                         languageCode = cfg.sttLanguage,
                         threadOverride = cfg.sttThreads,
                         diarization = diarizationDescriptor,
+                        onProgress = { detail, stageFraction ->
+                            val overall = stageFraction?.let { (0.04f + it.coerceIn(0f, 1f) * (sttWeight - 0.04f)) }
+                            updateProgress(recordingId, AiStatus.TRANSCRIBING, detail = detail, progress = overall)
+                        },
                     )
                     transcript = out.fullText
                     segments = out.segments
@@ -157,10 +174,15 @@ class CallProcessingCoordinator(
                 return@withContext
             }
 
-            // Stage 2: Optional LLM Summarization
+            // Stage 2: Optional LLM Summarization (72% -> 92%)
             val llmPath = cfg.llmModelPath?.takeIf { File(it).exists() }
             if (llmPath != null && (force || rec.summary.isNullOrBlank())) {
-                updateActive(recordingId, AiStatus.SUMMARIZING)
+                updateActive(
+                    recordingId,
+                    AiStatus.SUMMARIZING,
+                    detail = "Summarizing call & key points…",
+                    progress = (sttWeight + 0.05f).coerceAtMost(0.88f),
+                )
                 val summaryInput = if (segments.any { it.speaker != null }) {
                     segments.joinToString("\n") { seg ->
                         val prefix = seg.speaker?.let { "Speaker ${it + 1}: " }.orEmpty()
@@ -181,12 +203,17 @@ class CallProcessingCoordinator(
                 DiagLog.log("ai: summarize done (id=$recordingId, points=${summary.keyPoints.size})")
             }
 
-            // Stage 3: Chunking + optional semantic embeddings
-            updateActive(recordingId, AiStatus.INDEXING)
+            // Stage 3: Chunking + optional semantic embeddings (92% -> 100%)
             val baseChunks = TranscriptChunker.chunk(
                 recordingId = recordingId,
                 segments = segments,
                 fallbackTranscript = transcript,
+            )
+            updateActive(
+                recordingId,
+                AiStatus.INDEXING,
+                detail = if (hasEmbed) "Indexing ${baseChunks.size} chunks for Smart Search…" else "Saving search index…",
+                progress = 0.93f,
             )
             val embedPath = cfg.embedModelPath?.takeIf { File(it).exists() }
             val finalChunks = if (embedPath != null && baseChunks.isNotEmpty()) {
@@ -202,6 +229,7 @@ class CallProcessingCoordinator(
             }
             store.replaceChunks(recordingId, finalChunks)
             store.markAiDone(recordingId)
+            updateProgress(recordingId, AiStatus.DONE, detail = "Done", progress = 1f)
             DiagLog.log("ai: done (id=$recordingId, chunks=${finalChunks.size})")
         } catch (t: Throwable) {
             val msg = t.message?.take(240) ?: t.javaClass.simpleName
@@ -218,12 +246,13 @@ class CallProcessingCoordinator(
         val embedPath = settings.flow.value.embedModelPath?.takeIf { File(it).exists() } ?: return@withContext
 
         try {
-            updateActive(recordingId, AiStatus.INDEXING)
+            updateActive(recordingId, AiStatus.INDEXING, detail = "Indexing embeddings for Smart Search…", progress = 0.25f)
             val existing = store.loadChunksForRecording(recordingId)
             val baseChunks = existing.ifEmpty {
                 TranscriptChunker.chunk(recordingId, rec.segments, fallbackTranscript = transcript)
             }
             if (baseChunks.isEmpty()) return@withContext
+            updateProgress(recordingId, AiStatus.INDEXING, detail = "Embedding ${baseChunks.size} chunks…", progress = 0.55f)
             val vectors = embeddingEngine.embedTexts(
                 texts = baseChunks.map { "search_document: ${it.text}" },
                 embedModelPath = embedPath,
@@ -242,7 +271,13 @@ class CallProcessingCoordinator(
 
     internal suspend fun onWorkerFinished() {
         releaseCachedModels()
-        _state.value = _state.value.copy(activeRecordingId = null, activeStage = AiStatus.NONE, pendingCount = 0)
+        _state.value = _state.value.copy(
+            activeRecordingId = null,
+            activeStage = AiStatus.NONE,
+            detailLabel = null,
+            progress = null,
+            pendingCount = 0,
+        )
     }
 
     /** Hybrid on-device Smart Search (lexical + optional semantic vector + optional LLM keyword expansion). */
@@ -286,9 +321,34 @@ class CallProcessingCoordinator(
             )
         }
 
-    private fun updateActive(recordingId: Long, stage: AiStatus) {
+    private fun updateActive(
+        recordingId: Long,
+        stage: AiStatus,
+        detail: String? = null,
+        progress: Float? = null,
+    ) {
         store.setAiStatus(recordingId, stage)
-        _state.value = _state.value.copy(activeRecordingId = recordingId, activeStage = stage, lastError = null)
+        _state.value = _state.value.copy(
+            activeRecordingId = recordingId,
+            activeStage = stage,
+            detailLabel = detail,
+            progress = progress,
+            lastError = null,
+        )
+    }
+
+    private fun updateProgress(
+        recordingId: Long,
+        stage: AiStatus,
+        detail: String?,
+        progress: Float?,
+    ) {
+        _state.value = _state.value.copy(
+            activeRecordingId = recordingId,
+            activeStage = stage,
+            detailLabel = detail,
+            progress = progress,
+        )
     }
 
     private fun submitWork(
